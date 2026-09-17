@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mailServerChecker</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.4rem; margin-bottom: .2rem; }
+  p.sub { color: #666; margin-top: 0; }
+  label { display: block; font-weight: 600; margin: 1rem 0 .25rem; }
+  textarea, input { width: 100%; box-sizing: border-box; font: inherit; padding: .4rem; }
+  textarea { min-height: 7rem; font-family: ui-monospace, monospace; }
+  .row { display: flex; gap: 1rem; }
+  .row > div { flex: 1; }
+  button { font: inherit; font-weight: 600; padding: .5rem 1rem; margin-top: 1rem; cursor: pointer; }
+  progress { width: 100%; margin-top: 1rem; }
+  #summary { margin-top: 1rem; padding: .75rem; border: 1px solid #8886; border-radius: .4rem; }
+  #downloads a { display: inline-block; margin: .25rem .5rem .25rem 0; }
+  .err { color: #b00; }
+  footer { color: #888; margin-top: 2rem; font-size: .85rem; }
+</style>
+</head>
+<body>
+<h1>mailServerChecker</h1>
+<p class="sub">Audit the transport and the security policy of mail servers.</p>
+
+<label for="targets">Mail domains or servers, one per line</label>
+<textarea id="targets" placeholder="example.com&#10;mx1.example.com:587&#10;# a domain resolves its MX and its SPF/DKIM/DMARC/MTA-STS policy"></textarea>
+
+<div class="row">
+  <div>
+    <label for="port">Port(s) for hosts without one</label>
+    <input id="port" placeholder="25 (or 25,465,587)">
+  </div>
+  <div>
+    <label for="timeout">Timeout (seconds)</label>
+    <input id="timeout" type="number" value="6" min="0.1" max="120" step="0.1">
+  </div>
+</div>
+
+<button id="scan">Scan</button>
+<p id="error" class="err" hidden></p>
+<progress id="progress" hidden></progress>
+
+<div id="summary" hidden></div>
+<div id="downloads" hidden><strong>Download the report:</strong><br></div>
+
+<footer>The same scan and the same reports as the command line and the MCP interface.</footer>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let formats = ["console", "json", "csv", "sarif"];
+
+fetch("api/meta").then(r => r.json()).then(m => { if (m.formats) formats = m.formats; }).catch(() => {});
+
+function showError(text) {
+  const e = $("error"); e.textContent = text; e.hidden = false;
+}
+
+async function poll(id) {
+  const progress = $("progress");
+  for (;;) {
+    const status = await fetch("api/scan/" + id).then(r => r.json());
+    progress.max = status.total || 1;
+    progress.value = status.done || 0;
+    if (status.status === "done") { finish(id, status); return; }
+    if (status.status === "error") { progress.hidden = true; showError(status.error || "scan failed"); return; }
+    await new Promise(r => setTimeout(r, 500));
+  }
+}
+
+function finish(id, status) {
+  $("progress").hidden = true;
+  const s = status.summary || {};
+  const sum = $("summary");
+  sum.textContent = "Targets: " + (s.targets ?? "?") + " · services: " + (s.endpoints ?? "?") +
+                    " · worst grade: " + (s.worst_grade || "-") + " · findings: " + (s.findings ?? 0);
+  sum.hidden = false;
+  const dl = $("downloads");
+  dl.querySelectorAll("a").forEach(a => a.remove());
+  for (const fmt of formats) {
+    const a = document.createElement("a");
+    a.href = "api/scan/" + id + "/report?format=" + encodeURIComponent(fmt);
+    a.textContent = fmt;
+    dl.appendChild(a);
+  }
+  dl.hidden = false;
+}
+
+$("scan").addEventListener("click", async () => {
+  $("error").hidden = true; $("summary").hidden = true; $("downloads").hidden = true;
+  const body = {
+    inventory: $("targets").value,
+    port: $("port").value.trim(),
+    timeout: parseFloat($("timeout").value) || 6,
+  };
+  $("progress").hidden = false; $("progress").removeAttribute("value");
+  try {
+    const res = await fetch("api/scan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) { $("progress").hidden = true; showError(data.error || ("HTTP " + res.status)); return; }
+    poll(data.id);
+  } catch (e) {
+    $("progress").hidden = true; showError(String(e));
+  }
+});
+</script>
+</body>
+</html>

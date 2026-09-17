@@ -1,0 +1,16 @@
+# Inventario de ejemplo para mailServerChecker.
+# Un objetivo por línea. '#' inicia un comentario; las líneas en blanco se ignoran.
+#
+# Lo habitual es un DOMINIO de correo: la herramienta descubre sus servidores por
+# los registros MX y evalúa la capa de políticas del dominio (SPF, DKIM, DMARC,
+# MTA-STS, TLS-RPT).
+
+example.com                 # un dominio: se resuelven sus MX y su capa de políticas
+example.org
+
+# También un host concreto con puerto, para sondear un servicio suelto:
+mx1.example.com:25          # relay MTA-a-MTA (STARTTLS oportunista)
+smtp.example.com:587        # submission (STARTTLS)
+smtp.example.com:465        # submission sobre TLS implícito
+imap.example.com:993        # IMAP sobre TLS implícito
+pop3.example.com:995        # POP3 sobre TLS implícito
