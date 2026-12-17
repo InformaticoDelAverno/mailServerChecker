@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, cast
 
+from ..errors import TranslatableError, file_reason
 from ..models import (
     CaaRecord,
     CertificateInfo,
@@ -70,8 +71,10 @@ __all__ = [
 KINDS = ("vulnerability", "check", "fleet")
 
 
-class PluginError(Exception):
-    """A plugin could not be loaded."""
+class PluginError(TranslatableError):
+    """A plugin could not be loaded: a catalogue key (``plg.err.*``) and the data that fills
+    it, said in the reader's language where the warning is printed (rule 59); ``str()`` is the
+    English sentence, for a log that has no language of its own."""
 
 
 @dataclass
@@ -256,16 +259,29 @@ def default_plugin_directories() -> List[Path]:
     return directories
 
 
-def _refuse_if_writable_by_others(path: Path) -> Optional[str]:
+def _refuse_if_writable_by_others(path: Path) -> Optional[PluginError]:
+    """Why loading code from ``path`` would let another user run code as whoever runs the scan,
+    or None when it would not -- the rule OpenSSH's ``StrictModes`` applies to ``authorized_keys``.
+
+    The path is resolved first (a symbolic link is judged by what it points to), and then the
+    file or directory AND every directory above it, up to ``/``, must belong to this user or to
+    root and be writable by nobody else: whoever can write a parent can rename the plugin
+    directory away and put their own in its place. The one exception is a root-owned parent
+    with the sticky bit (``/tmp``), where nobody can rename what they do not own.
+    """
     try:
-        mode = path.stat().st_mode
+        real = path.resolve(strict=True)
+        chain = [(real, real.stat())] + [(parent, parent.stat()) for parent in real.parents]
     except OSError as exc:
-        return f"cannot be read: {exc}"
-    if mode & (stat.S_IWGRP | stat.S_IWOTH):
-        return (
-            "is writable by group or others, so anyone in that group could run code as "
-            f"whoever runs the scan; fix it with 'chmod go-w {path}'"
-        )
+        return PluginError("plg.err.cannot_check", path=path, reason=file_reason(exc))
+    uid = os.geteuid() if hasattr(os, "geteuid") else None
+    for part, info in chain:
+        if uid is not None and info.st_uid not in (uid, 0):
+            return PluginError("plg.err.other_owner", path=path, entry=part, uid=info.st_uid)
+        writable = info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        sticky = part != real and info.st_mode & stat.S_ISVTX and info.st_uid == 0
+        if writable and not sticky:
+            return PluginError("plg.err.writable", path=path, entry=part)
     return None
 
 
@@ -273,7 +289,8 @@ def load_plugins(
     directories: Optional[List[Path]] = None,
     include_builtin: bool = True,
 ) -> tuple:
-    """Load every plugin found, returning ``(plugins, problems)``. Never raises."""
+    """Load every plugin found, returning ``(plugins, problems)``. Never raises: each problem
+    is a :class:`PluginError`, which whoever prints it says in its reader's language."""
     search: List[Path] = []
     if directories is None:
         search = list(default_plugin_directories())
@@ -283,7 +300,7 @@ def load_plugins(
         search += [Path(directory) for directory in directories]
 
     plugins: List[Plugin] = []
-    problems: List[str] = []
+    problems: List[PluginError] = []
     seen: Dict[str, str] = {}
     builtin = builtin_directory()
 
@@ -294,7 +311,7 @@ def load_plugins(
         if external:
             refusal = _refuse_if_writable_by_others(directory)
             if refusal is not None:
-                problems.append(f"{directory} {refusal}")
+                problems.append(refusal)
                 continue
         for path in sorted(directory.glob("*.py")):
             if path.name.startswith("_"):
@@ -302,18 +319,17 @@ def load_plugins(
             if external:
                 refusal = _refuse_if_writable_by_others(path)
                 if refusal is not None:
-                    problems.append(f"{path} {refusal}")
+                    problems.append(refusal)
                     continue
             try:
                 plugin = _load_one(path)
             except PluginError as exc:
-                problems.append(str(exc))
+                problems.append(exc)
                 continue
             previous = seen.get(plugin.id)
             if previous is not None:
-                problems.append(
-                    f"{path}: id '{plugin.id}' is already defined by {previous}, so it was skipped"
-                )
+                problems.append(PluginError("plg.err.duplicate_id", path=path, id=plugin.id,
+                                            previous=previous))
                 continue
             seen[plugin.id] = str(path)
             plugins.append(plugin)
@@ -321,6 +337,9 @@ def load_plugins(
 
 
 def _load_one(path: Path) -> Plugin:
+    if not path.is_file():
+        # a directory called ``x.py``: importing it would fail with Python's own words
+        raise PluginError("plg.err.not_a_file", path=path)
     module_name = f"_msc_plugin_{path.stem}_{abs(hash(str(path))) & 0xFFFFFF:x}"
     # A '.py' path that exists always yields a spec with a source loader, so
     # there is no None case to guard once the path is known to be a file.
@@ -328,29 +347,53 @@ def _load_one(path: Path) -> Plugin:
     module = importlib.util.module_from_spec(cast(Any, spec))
     try:
         cast(Any, cast(Any, spec).loader).exec_module(module)
-    except Exception as exc:  # any failure is the plugin's, not ours
-        raise PluginError(f"{path}: failed to import: {exc}") from exc
+        return _declared(module, path)
+    except PluginError:
+        raise
+    except (Exception, SystemExit) as exc:  # any failure is the plugin's, not ours:
+        # importing it, or reading its declarations (a module __getattr__, a __str__ that
+        # raises), ran its code -- a sys.exit() in it too, which used to end the run
+        detail: Any = (TranslatableError("plg.exited") if isinstance(exc, SystemExit)
+                       else str(exc) or type(exc).__name__)
+        raise PluginError("plg.err.import", path=path, detail=detail) from exc
 
+
+def texts(value: Any) -> List[str]:
+    """A plugin's list of words (its references, the evidence of a finding, what it needs) as
+    text, whatever it handed over: one value is a list of one, nothing is none, and each item
+    is said as text -- a plugin's slip is not a traceback in a report (R20)."""
+    items = (value if isinstance(value, (list, tuple, set, frozenset))
+             else [] if value is None or value == "" else [value])
+    # a ``None`` among them is nothing, never the word "None" in a report (R21)
+    return [str(item) for item in items if item is not None]
+
+
+def _declared(module: Any, path: Path) -> Plugin:
+    """The plugin a loaded module declares, or the refusal that says what it lacks."""
     missing = [
         field_name
         for field_name in ("ID", "NAME", "SEVERITY", "DESCRIPTION")
         if not getattr(module, field_name, None)
     ]
     if missing:
-        raise PluginError(f"{path}: missing {', '.join(missing)}")
+        raise PluginError("plg.err.missing_one" if len(missing) == 1 else "plg.err.missing_many",
+                          path=path, fields=", ".join(missing))
 
     check = getattr(module, "check", None)
     if not callable(check):
-        raise PluginError(f"{path}: has no check(service) function")
+        raise PluginError("plg.err.no_check", path=path, function="check(service)")
 
     try:
         severity = Severity(str(module.SEVERITY).lower())
     except ValueError:
-        raise PluginError(f"{path}: SEVERITY {module.SEVERITY!r} is not valid") from None
+        raise PluginError("plg.err.severity", path=path, field="SEVERITY",
+                          value=repr(module.SEVERITY),
+                          valid=", ".join(level.value for level in Severity)) from None
 
     kind = str(getattr(module, "KIND", "vulnerability")).lower()
     if kind not in KINDS:
-        raise PluginError(f"{path}: KIND must be one of {', '.join(KINDS)}, not {kind!r}")
+        raise PluginError("plg.err.kind", path=path, field="KIND", valid=", ".join(KINDS),
+                          value=repr(kind))
 
     return Plugin(
         id=str(module.ID),
@@ -358,7 +401,7 @@ def _load_one(path: Path) -> Plugin:
         severity=severity,
         description=str(module.DESCRIPTION),
         remediation=str(getattr(module, "REMEDIATION", "")),
-        references=[str(item) for item in getattr(module, "REFERENCES", []) or []],
+        references=texts(getattr(module, "REFERENCES", [])),
         kind=kind,
         source=str(path),
         check=check,

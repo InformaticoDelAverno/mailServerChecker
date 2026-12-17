@@ -16,7 +16,14 @@ from __future__ import annotations
 import socket
 from typing import List, Tuple
 
-from .starttls import DEFAULT_TIMEOUT, StartTlsError, StartTlsResult, read_line
+from . import budget
+from .starttls import (
+    DEFAULT_TIMEOUT,
+    StartTlsError,
+    StartTlsResult,
+    read_line,
+    too_many_lines,
+)
 
 
 def _read_tagged(sock: socket.socket, buffer: bytearray, tag: str) -> Tuple[str, List[str]]:
@@ -32,6 +39,7 @@ def _read_tagged(sock: socket.socket, buffer: bytearray, tag: str) -> Tuple[str,
         line = read_line(sock, buffer).decode("latin1")
         if line.startswith("* "):
             untagged.append(line[2:])
+            too_many_lines(len(untagged))
         elif line.startswith(prefix):
             rest = line[len(prefix) :].split(None, 1)
             return (rest[0].upper() if rest else ""), untagged
@@ -64,8 +72,8 @@ def negotiate_starttls(
     STARTTLS is a cleartext-only mailbox path.
     """
     try:
-        sock = socket.create_connection((host, port), timeout)
-    except OSError as exc:
+        sock = budget.connect((host, port), timeout)
+    except (OSError, ValueError) as exc:
         return StartTlsResult(sock=None, protocol="imap", error=f"connection failed: {exc}")
     sock.settimeout(timeout)
     buffer = bytearray()

@@ -43,13 +43,17 @@ cerrado.
 
 **Cómo se ve un problema.** Un servidor que **no ofrece STARTTLS** solo puede
 recibir correo en claro: es el fallo más grave del transporte. Igual de grave es
-**anunciar STARTTLS pero rechazar el comando** (`STARTTLS-BROKEN`): promete cifrado
-que no funciona y el correo acaba en claro. También cuenta:
+**anunciar STARTTLS pero rechazar el comando**, o aceptarlo y que luego no se complete
+ningún handshake TLS (`STARTTLS-BROKEN`): promete cifrado que no funciona y el correo acaba en claro. También cuenta:
 ofrecer versiones viejas de TLS (1.0/1.1, retiradas), o suites de cifrado débiles
 (RC4, 3DES, cifrados «export»), o un certificado caducado, auto-firmado, con el
 nombre que no coincide, **firmado con SHA-1/MD5** (algoritmos rotos), con una **clave
-RSA vulnerable a ROCA** (CVE-2017-15361, la privada es recuperable), **sin el uso
-`serverAuth`** (mal emitido para TLS de servidor), **a punto de caducar** (aviso
+RSA vulnerable a ROCA** (CVE-2017-15361, la privada es recuperable), con un **exponente
+público RSA de 1 o par** (cualquiera firma por ella: F, también en un intermedio) o fuera de
+FIPS 186-5 A.1.1 (impar y 2^16 < e < 2^256; `CERT-RSA-EXPONENT`, que nombra la hoja o el
+intermedio), **sin el uso
+`serverAuth`** (mal emitido para TLS de servidor), con un **Key Usage que no deja firmar**
+el apretón (sin `digitalSignature`, RFC 8446 §4.4.2.2), **a punto de caducar** (aviso
 `CERT-EXPIRING-SOON`), servido con la **cadena incompleta** (sin los intermedios;
 `CERT-INCOMPLETE-CHAIN`, que rompe a los clientes que no completan por AIA), o con un
 **intermedio débil** en la cadena (una clave RSA de menos de 2048 bits o una firma
@@ -171,10 +175,28 @@ pasa de 10, sin que nada te avise. También cuenta usar el mecanismo `ptr`, **ob
 **Qué comprueba la herramienta.** Lee el registro, mira el cualificador de `all`,
 avisa si hay varios registros, marca el mecanismo `ptr` obsoleto, y —siguiendo cada
 `include` y `redirect`— **cuenta las búsquedas DNS recursivas**: si pasan de 10, marca
-el `[>10 LOOKUPS]` que anticipa el *permerror*. Al seguirlos comprueba además que cada
+el `[>10 consultas]` que anticipa el *permerror*. Al seguirlos comprueba además que cada
 `include`/`redirect` **apunte a un dominio que sí publique SPF**: si el destino resuelve
 pero no tiene registro (un `include:` mal escrito, o un proveedor que retiró el suyo),
-es otro *permerror* y avisa con `SPF-INCLUDE-BROKEN`.
+es otro *permerror* y avisa con `SPF-INCLUDE-BROKEN`. También lo es **un error de sintaxis en
+cualquier parte del registro** o de uno que incluye (RFC 7208 §4.6): un mecanismo desconocido
+(`ipv4:`), un `include` sin dominio, un prefijo `ip4` mayor que /32, un segundo `redirect=`. El
+receptor ignora el registro entero, así que la herramienta avisa con `SPF-PERMERROR`, con los
+términos culpables, y ningún perfil da ese SPF por desplegado. Una consulta que no obtiene
+respuesta (SERVFAIL, un plazo agotado) no es «no hay SPF»: es `DNS-LOOKUP-FAILED`, no se
+sugiere nada y el dominio queda como escaneado solo en parte.
+
+Un registro también puede **autorizar a cualquiera sin escribir `+all`**, y la herramienta
+lo marca igualmente como `SPF-PASS-ALL` (alto), con los términos culpables: un rango
+`ip4`/`ip6` que aprueba y es más ancho que /8 (IPv4) o /16 (IPv6), como `ip4:0.0.0.0/0`;
+un `a` o `mx` con un prefijo así, como `a/0`, `mx/0` o `a:host.example//0` (RFC 7208 §5.3
+y §5.4 comparan al remitente con ese prefijo, así que `a/0` da por bueno a cualquier
+remitente IPv4 en cuanto el nombre tiene una dirección); o un `include` de un registro que
+a su vez lo permite todo. Un registro así tampoco cuenta como SPF en los perfiles de
+conformidad. Solo cuenta lo que un receptor evalúa: los mecanismos **posteriores al primer
+`all`** no se alcanzan nunca (RFC 7208 §4.6.2), así que ni dan `SPF-PASS-ALL` ni gastan
+consultas DNS (§4.6.4), y el registro sugerido los quita en vez de llevarlos delante del
+nuevo `-all`.
 
 ---
 
@@ -284,8 +306,19 @@ caducó), es **DNSSEC roto** (`DNSSEC-BROKEN`, **alta**): todo resolver validant
 SERVFAIL, así que el dominio **deja de resolver** para ellos y el correo no llega —un fallo
 mucho más grave que estar sin firmar—. Si valida pero con un algoritmo obsoleto, avisa con
 `DNSSEC-WEAK-ALGORITHM`; y si el DS del padre usa **solo** un resumen SHA-1 (sin SHA-256),
-con `DNSSEC-WEAK-DS-DIGEST` (informativo, RFC 8624). La misma validación es la que sostiene
-DANE y CAA más abajo.
+con `DNSSEC-WEAK-DS-DIGEST` (medio: el RFC 8624 §3.3 dice que un DS SHA-1 **no** se debe
+publicar). Y cuando **no puede saberlo** —una consulta DS o DNSKEY sin respuesta, unas
+claves de la raíz que no casan con el ancla de la ejecución (una zona interna con ancla
+propia) o un algoritmo que el validador no implementa, como Ed448— no afirma ni «rota» ni
+«sin firmar»: lo dice con `DNSSEC-UNVERIFIED` (informativo, RFC 4035 §4.3 y §5.2), y nada
+de lo que depende de DNSSEC (DANE, una CAA auténtica) se da por probado. Una respuesta
+sintetizada de un **comodín** solo vale con la prueba NSEC o NSEC3 de que el nombre exacto no
+existe (RFC 4035 §5.3.4, RFC 5155 §8.8): sin ella, una firma de comodín repetida para un
+nombre que sí existe pasaría por la suya. Y un NSEC3 con **Opt-Out** sobre el nombre más
+cercano no prueba que falte un TLSA: puede haber debajo una delegación sin firmar (RFC 5155
+§6 y §8.3), así que esa ausencia no cuenta como autenticada. La misma
+validación es la que sostiene DANE y CAA más abajo; el CAA que cuenta es el del host o, si
+no tiene, el del antecesor más cercano que lo publique (RFC 8659 §3).
 
 ---
 
@@ -423,8 +456,8 @@ política **no se pueda descargar** (mala configuración del HTTPS); que el
 o con el nombre equivocado), en cuyo caso un emisor descarta la política y MTA-STS no
 protege nada en silencio (`MTASTS-POLICY-CERT-INVALID`); publicar una política
 **malformada** —a la que le falta un campo obligatorio (`version: STSv1`, un `mode`
-válido, un `max_age` positivo o algún `mx` cuando el modo aplica TLS)—, que un emisor
-conforme descarta (RFC 8461 3.2) y deja el dominio sin protección (`MTASTS-INVALID`);
+válido, un `max_age` positivo o algún `mx` cuando el modo aplica TLS)— o un TXT sin `id`
+válido, que un emisor conforme descarta (RFC 8461 3.1 y 3.2) y deja el dominio sin protección (`MTASTS-INVALID`);
 tenerla en `testing`/`none`,
 que no obliga a nada; con un `max_age` **muy corto** (`MTASTS-SHORT-MAXAGE`), que hace
 que los remitentes la cacheen poco tiempo y sea más fácil despojarla (el RFC recomienda
@@ -432,9 +465,17 @@ al menos dos semanas); o que la lista `mx` de la política **no cubra** algún s
 real (`MTASTS-MX-MISMATCH`), un auto-DoS: quien exija MTA-STS rechazará el correo a ese MX.
 
 **Qué comprueba la herramienta.** Lee el TXT y, si está, **descarga la política
-por HTTPS** y comprueba el `mode`, los `mx` autorizados y el `max_age`; además
+por HTTPS** (servida como `text/plain`, que un emisor debe comprobar, RFC 8461 §3.2: con
+otro tipo la descarta, y sale `MTASTS-UNREACHABLE` con el motivo) y comprueba el `mode`, los
+`mx` autorizados y el `max_age`; además
 **valida el certificado** del endpoint `mta-sts.` contra el almacén de confianza del
-sistema y el nombre del host (RFC 8461 3.3), avisando si no es válido.
+sistema y el nombre del host (RFC 8461 3.3), avisando si no es válido. Lo que no contestó no
+es un defecto: una descarga de la política o una recuperación del certificado que agotan el
+plazo, se cortan o dan con un servidor que acepta y calla no dan `MTASTS-UNREACHABLE` ni
+`MTASTS-POLICY-CERT-INVALID`, sino una consulta sin respuesta (`DNS-LOOKUP-FAILED` o
+`DOMAIN-LOOKUP-FAILED`): el dominio sale incompleto, la política ni protege ni deja de
+proteger, y STARTTLS-STRIPPABLE no se afirma. Lo mismo si el certificado no se comprobó
+(`--no-trust`).
 
 ---
 
@@ -635,7 +676,10 @@ malas configuraciones clásicas. La herramienta mira tres:
 - **Mecanismo SASL obsoleto**: aun con TLS, anunciar `CRAM-MD5` o `DIGEST-MD5` es un
   problema: usan MD5 y obligan al servidor a guardar las credenciales de forma
   **recuperable**, así que una fuga del buzón las expone (RFC 8314 recomienda `PLAIN`
-  sobre TLS o `SCRAM-SHA-256`). → `WEAK-SASL-MECHANISM`.
+  sobre TLS o `SCRAM-SHA-256`). Los mecanismos se leen antes de TLS y **también dentro**
+  (tras STARTTLS y en 465/993/995, con `EHLO`, `CAPABILITY` o `CAPA`): un servidor con
+  `smtpd_tls_auth_only` o con los valores de Dovecot solo los anuncia ahí, y esconderlos tras
+  TLS no impide usarlos. → `WEAK-SASL-MECHANISM`.
 - **Enumeración de usuarios** (`VRFY`/`EXPN`): si el servidor **confirma** direcciones
   con `VRFY` o expande listas con `EXPN`, un atacante puede cosechar destinatarios
   válidos para *spear-phishing*. Un servidor endurecido responde `252`/`502`. →
@@ -666,4 +710,5 @@ La herramienta separa dos niveles:
 
 Así, un vistazo te dice a la vez si el **canal** va cifrado y autenticado y si el
 **dominio** está protegido contra la suplantación —las dos mitades de la
-seguridad del correo—.
+seguridad del correo—. Cómo sale exactamente cada nota, con todos los topes y ejemplos
+calculados, está en [puntuación y notas](politica-puntuacion.md).

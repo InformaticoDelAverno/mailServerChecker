@@ -24,9 +24,7 @@ inglés y español (`--lang en|es`).
 
 ---
 
-> **Estado: en construcción.** Este repositorio es el tercer hermano de la
-> familia `checkers` (junto a `sshCryptoChecker` y `webServerCryptoChecker`) y se
-> está montando por fases «a imagen y semejanza» de los dos ya terminados. Hoy
+> **Estado: en construcción.** Este repositorio se está montando por fases. Hoy
 > **audita servidores de correo de punta a punta**: descubre los MX de un dominio,
 > negocia STARTTLS en SMTP/IMAP/POP3, enumera versiones/suites/grupos/firmas TLS,
 > recupera y analiza el certificado, comprueba DANE, interpreta las políticas (SPF,
@@ -34,7 +32,7 @@ inglés y español (`--lang en|es`).
 > texto/JSON/CSV/SARIF por las **tres interfaces** (CLI, MCP y web). La suite está
 > al **100 % de cobertura**. Faltan de otras fases: los perfiles de conformidad, el
 > laboratorio Docker con sus puertas e2e, la puerta de mutación, y el resto de
-> guías. El plan de construcción vive junto al `TODO.md` de la familia.
+> guías. El plan de construcción vive junto al `TODO.md` del proyecto.
 
 ## Mapa del repositorio
 
@@ -48,10 +46,10 @@ inglés y español (`--lang en|es`).
 | [`examples/`](examples/README.md) | Un inventario de ejemplo para copiar y editar. |
 | `mail-server-checker` | Un lanzador para usar la herramienta **sin instalarla**. |
 | `Dockerfile`, `docker-compose.yml`, `.dockerignore` | La imagen, el arranque y el contexto de construcción de la **interfaz web**. |
-| `Makefile` | Atajos de empaquetado, pruebas y las dos webs (producto y laboratorio). |
+| `Makefile` | Atajos de empaquetado, pruebas y las dos webs (producto y laboratorio). **Interno.** |
 | `pyproject.toml` | Metadatos del paquete y la configuración de ruff y mypy. |
-| `.coveragerc` | La configuración de cobertura, con `fail_under = 100` y **sin exclusiones**. |
-| `.gitlab-ci.yml` | La CI: pruebas, lint, empaquetado y las puertas del laboratorio. |
+| `.coveragerc` | La configuración de cobertura, con `fail_under = 100` y **sin exclusiones**. **Interno.** |
+| `.gitlab-ci.yml` | La CI: pruebas, lint, empaquetado y las puertas del laboratorio. **Interno.** |
 | `.gitignore`, `LICENSE`, `CHANGELOG.md` | Exclusiones de git, licencia (MIT) y registro de cambios. |
 
 ---

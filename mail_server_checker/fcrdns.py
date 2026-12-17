@@ -15,7 +15,7 @@ Zero dependencies, like the rest of the tool; it reuses the hand-built DNS clien
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from . import dns
 from .tls.probe import DEFAULT_TIMEOUT
@@ -30,6 +30,9 @@ class FcrdnsAddress:
     """The PTR (reverse) name the address points to, ``""`` when none is published."""
     confirmed: bool = False
     """Whether ``ptr`` forward-resolves back to ``ip`` (the "forward-confirmed" part)."""
+    lookup_error: Optional[str] = None
+    """Why the reverse DNS of this address could not be established (the PTR lookup, or the
+    forward lookup of its names, failed): then it is neither missing nor a mismatch."""
 
 
 @dataclass
@@ -39,6 +42,9 @@ class FcrdnsHost:
     host: str
     addresses: List[FcrdnsAddress] = field(default_factory=list)
     error: Optional[str] = None
+    lookup_error: Optional[str] = None
+    """Why the host's addresses could not be looked up (every A/AAAA lookup failed): not
+    "no address"."""
 
     @property
     def confirmed(self) -> bool:
@@ -46,32 +52,45 @@ class FcrdnsHost:
         return bool(self.addresses) and all(address.confirmed for address in self.addresses)
 
 
-def _addresses(name: str, timeout: float) -> List[str]:
-    """Every IPv4 and IPv6 address ``name`` resolves to (an errored family contributes none)."""
-    ipv4, _ = dns.query_a(name, timeout)
-    ipv6, _ = dns.query_aaaa(name, timeout)
-    return ipv4 + ipv6
+def _addresses(name: str, timeout: float) -> Tuple[List[str], Optional[str]]:
+    """Every IPv4 and IPv6 address ``name`` resolves to, and the first lookup error (an
+    errored family contributes none, and is not "no address of that family")."""
+    ipv4, error4 = dns.query_a(name, timeout)
+    ipv6, error6 = dns.query_aaaa(name, timeout)
+    return ipv4 + ipv6, error4 or error6
 
 
 def evaluate(host: str, timeout: float = DEFAULT_TIMEOUT) -> FcrdnsHost:
     """Resolve ``host``, and for each address confirm its reverse DNS points back.
 
     A host that resolves to nothing is itself broken for mail, and is reported with
-    an error rather than an empty (vacuously "unconfirmed") address list.
+    an error rather than an empty (vacuously "unconfirmed") address list. A lookup that
+    failed (SERVFAIL, a timeout) proves nothing: a host whose lookups all failed carries
+    ``lookup_error``, and so does an address whose reverse DNS could not be established.
     """
-    ips = _addresses(host, timeout)
+    ips, error = _addresses(host, timeout)
     if not ips:
+        if error is not None:
+            return FcrdnsHost(host=host, lookup_error=error)
         return FcrdnsHost(host=host, error="no A/AAAA records")
     addresses: List[FcrdnsAddress] = []
     for ip in ips:
-        names, _ = dns.query_ptr(ip, timeout)
+        names, error = dns.query_ptr(ip, timeout)
         if not names:
-            addresses.append(FcrdnsAddress(ip=ip))
+            addresses.append(FcrdnsAddress(ip=ip, lookup_error=error))
             continue
         # FCrDNS holds if ANY of the IP's PTR names forward-resolves back to it (RFC 8601 / the
         # common MTA rule), not only the first: a stale first PTR alongside a live one still
         # confirms. Report a confirming name where one exists, else the first for context.
-        confirming = next((name for name in names if ip in _addresses(name, timeout)), None)
+        confirming: Optional[str] = None
+        forward_error: Optional[str] = None
+        for name in names:
+            resolved, error = _addresses(name, timeout)
+            if ip in resolved:
+                confirming = name
+                break
+            forward_error = forward_error or error
         addresses.append(FcrdnsAddress(
-            ip=ip, ptr=confirming or names[0], confirmed=confirming is not None))
+            ip=ip, ptr=confirming or names[0], confirmed=confirming is not None,
+            lookup_error=None if confirming is not None else forward_error))
     return FcrdnsHost(host=host, addresses=addresses)

@@ -1,12 +1,14 @@
-"""The AES (Rijndael) block cipher, by hand -- just the encrypt direction.
+"""The AES (Rijndael) block cipher, by hand -- both directions.
 
 AES-GCM (``aesgcm.py``) only ever encrypts blocks: it XORs a keystream for the
 data and derives its authentication key and tag mask from encrypted blocks too.
-So decryption of a TLS record needs no inverse cipher, and none is written here.
+The inverse cipher is for the CBC suites of TLS 1.0-1.2 (``tls/tls12.py``): a
+server that offers nothing else is still reached by the active probes, and its
+CBC records are decrypted block by block.
 
-Supports 128- and 256-bit keys, the two the TLS 1.3 AES suites use. Verified
-against the FIPS-197 worked example and, through ``aesgcm.py``, the NIST GCM
-vectors.
+Supports 128- and 256-bit keys, the two the TLS AES suites use. Verified against
+the FIPS-197 worked examples (both directions) and, through ``aesgcm.py``, the
+NIST GCM vectors.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ _SBOX = bytes.fromhex(
     "ba78252e1ca6b4c6e8dd741f4bbd8b8a703eb5664803f60e613557b986c11d9e"
     "e1f8981169d98e949b1e87e9ce5528df8ca1890dbfe6426841992d0fb054bb16"
 )
+_INV_SBOX = bytes(_SBOX.index(value) for value in range(256))
 _RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36]
 
 
@@ -89,4 +92,41 @@ def encrypt_block(block: bytes, round_keys: List[List[int]]) -> bytes:
     for row in range(1, 4):
         state[row] = state[row][row:] + state[row][:row]
     add_round_key(4 * rounds)
+    return bytes(state[row][col] for col in range(4) for row in range(4))
+
+
+def decrypt_block(block: bytes, round_keys: List[List[int]]) -> bytes:
+    """Decrypt one 16-byte block with an expanded key (FIPS-197 5.3, the inverse cipher)."""
+    rounds = len(round_keys) // 4 - 1
+    state = [[block[row + 4 * col] for col in range(4)] for row in range(4)]
+
+    def add_round_key(index: int) -> None:
+        for col in range(4):
+            word = round_keys[index + col]
+            for row in range(4):
+                state[row][col] ^= word[row]
+
+    def inverse_shift_and_substitute() -> None:
+        for row in range(1, 4):
+            state[row] = state[row][-row:] + state[row][:-row]
+        for row in range(4):
+            for col in range(4):
+                state[row][col] = _INV_SBOX[state[row][col]]
+
+    add_round_key(4 * rounds)
+    for rnd in range(rounds - 1, 0, -1):
+        inverse_shift_and_substitute()
+        add_round_key(4 * rnd)
+        for col in range(4):
+            c = [state[row][col] for row in range(4)]
+            state[0][col] = (_xtime2(c[0], 14) ^ _xtime2(c[1], 11) ^ _xtime2(c[2], 13)
+                             ^ _xtime2(c[3], 9))
+            state[1][col] = (_xtime2(c[0], 9) ^ _xtime2(c[1], 14) ^ _xtime2(c[2], 11)
+                             ^ _xtime2(c[3], 13))
+            state[2][col] = (_xtime2(c[0], 13) ^ _xtime2(c[1], 9) ^ _xtime2(c[2], 14)
+                             ^ _xtime2(c[3], 11))
+            state[3][col] = (_xtime2(c[0], 11) ^ _xtime2(c[1], 13) ^ _xtime2(c[2], 9)
+                             ^ _xtime2(c[3], 14))
+    inverse_shift_and_substitute()
+    add_round_key(0)
     return bytes(state[row][col] for col in range(4) for row in range(4))

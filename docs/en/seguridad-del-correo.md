@@ -41,13 +41,18 @@ envelope.
 
 **What a problem looks like.** A server that offers **no STARTTLS** can only
 receive mail in the clear: the worst transport failure. Just as bad is **advertising
-STARTTLS but rejecting the command** (`STARTTLS-BROKEN`): it promises encryption that
+STARTTLS but rejecting the command**, or accepting it and then completing no TLS
+handshake (`STARTTLS-BROKEN`): it promises encryption that
 does not work, and the mail ends up in the clear. Also counts: offering old
 TLS versions (1.0/1.1, retired), or weak cipher suites (RC4, 3DES, "export"
 ciphers), or a certificate that is expired, self-signed, whose name does not match
 the server's, **signed with SHA-1/MD5** (broken algorithms), with an **RSA key
-vulnerable to ROCA** (CVE-2017-15361, the private key is recoverable), **without the
-`serverAuth`** extended key usage (mis-issued for server TLS), **about to expire**
+vulnerable to ROCA** (CVE-2017-15361, the private key is recoverable), with an **RSA public
+exponent of 1 or an even one** (anyone signs as it: F, in an intermediate too) or one outside
+FIPS 186-5 A.1.1 (odd and 2^16 < e < 2^256; `CERT-RSA-EXPONENT`, which names the leaf or the
+intermediate), **without the
+`serverAuth`** extended key usage (mis-issued for server TLS), with a **Key Usage that
+forbids signing** the handshake (no `digitalSignature`, RFC 8446 §4.4.2.2), **about to expire**
 (`CERT-EXPIRING-SOON`), served with an **incomplete chain** (missing intermediates;
 `CERT-INCOMPLETE-CHAIN`, which breaks clients that do not complete it via AIA), or with a
 **weak intermediate** in the chain (an RSA key under 2048 bits or a SHA-1/MD5 signature on
@@ -167,10 +172,27 @@ passes 10, with nothing to warn you. Using the `ptr` mechanism also counts: it i
 **What the tool checks.** It reads the record, looks at the `all` qualifier, warns
 if there are several records, flags the deprecated `ptr` mechanism, and — following
 every `include` and `redirect` — **counts the recursive DNS lookups**: past 10 it
-flags the `[>10 LOOKUPS]` that foreshadows the *permerror*. While following them it
+flags the `[>10 lookups]` that foreshadows the *permerror*. While following them it
 also checks each `include`/`redirect` **points at a domain that does publish SPF**: if
 the target resolves but has no record (a mistyped `include:`, or a provider that dropped
-theirs), that is another *permerror*, flagged as `SPF-INCLUDE-BROKEN`.
+theirs), that is another *permerror*, flagged as `SPF-INCLUDE-BROKEN`. So is a **syntax
+error anywhere in the record** or in one it pulls in (RFC 7208 §4.6): an unknown mechanism
+(`ipv4:`), an `include` with no domain, an `ip4` prefix past /32, a second `redirect=`. A
+receiver ignores the whole record, so the tool flags `SPF-PERMERROR` with the offending terms
+and no profile counts that SPF as deployed. A lookup that gets no answer (SERVFAIL, a
+timeout) is not "no SPF": it is `DNS-LOOKUP-FAILED`, nothing is suggested, and the domain
+reads as not completely scanned.
+
+A record can also **authorise everyone without saying `+all`**, and the tool flags that
+as `SPF-PASS-ALL` (high) too, listing the terms responsible: a passing `ip4`/`ip6` range
+wider than a /8 (IPv4) or a /16 (IPv6), such as `ip4:0.0.0.0/0`; an `a` or `mx` with
+such a prefix length, such as `a/0`, `mx/0` or `a:host.example//0` (RFC 7208 §5.3 and §5.4
+compare the sender under that prefix, so `a/0` passes any IPv4 sender as soon as the name
+has one address); or an `include` of a record that itself passes everyone. Such a record
+does not count as SPF for the conformance profiles either. Only what a receiver evaluates
+counts: mechanisms **after the first `all`** are never reached (RFC 7208 §4.6.2), so they
+neither raise `SPF-PASS-ALL` nor spend DNS lookups (§4.6.4), and the suggested record
+drops them rather than moving them in front of the new `-all`.
 
 ---
 
@@ -277,8 +299,19 @@ expired signature), DNSSEC is **broken** (`DNSSEC-BROKEN`, **high**): every vali
 resolver returns SERVFAIL, so the domain **stops resolving** for them and mail cannot be
 delivered -- far worse than being unsigned. If it validates but with a deprecated algorithm
 it warns with `DNSSEC-WEAK-ALGORITHM`; and if the parent's DS uses **only** a SHA-1 digest
-(no SHA-256), with `DNSSEC-WEAK-DS-DIGEST` (informational, RFC 8624). The same validation is
-what underpins DANE and CAA below.
+(no SHA-256), with `DNSSEC-WEAK-DS-DIGEST` (medium: RFC 8624 §3.3 says a SHA-1 DS must
+**not** be published). And when it **cannot tell** —a DS or DNSKEY query unanswered, root
+keys that do not match the run's anchor (an internal zone under its own anchor) or an
+algorithm the validator does not implement, such as Ed448— it claims neither "broken" nor
+"unsigned": it says so with `DNSSEC-UNVERIFIED` (informational, RFC 4035 §4.3 and §5.2),
+and nothing that rests on DNSSEC (DANE, an authentic CAA) is taken as proven. An answer
+synthesised from a **wildcard** counts only with the NSEC or NSEC3 proof that the exact name
+does not exist (RFC 4035 §5.3.4, RFC 5155 §8.8): without it, a wildcard signature replayed
+for a name that does exist would pass for that name's own. And an **Opt-Out** NSEC3 over the
+next closer name does not prove a TLSA is missing: an unsigned delegation may lie beneath
+(RFC 5155 §6 and §8.3), so that absence does not count as authenticated. The same
+validation is what underpins DANE and CAA below; the CAA that counts is the host's or,
+failing that, the closest ancestor's that publishes one (RFC 8659 §3).
 
 ---
 
@@ -418,7 +451,8 @@ policy **cannot be fetched** (a broken HTTPS setup); the **certificate** for
 name), in which case a sender discards the policy and MTA-STS silently protects nothing
 (`MTASTS-POLICY-CERT-INVALID`); publishing a **malformed** policy that is missing a
 required field (`version: STSv1`, a valid `mode`, a positive `max_age`, or an `mx` when
-the mode applies TLS), which a conforming sender discards (RFC 8461 3.2), leaving the
+the mode applies TLS), or a TXT record with no valid `id`, which a conforming sender
+discards (RFC 8461 3.1, 3.2), leaving the
 domain unprotected (`MTASTS-INVALID`); having it at `testing`/`none`, which requires nothing;
 with a **very short** `max_age` (`MTASTS-SHORT-MAXAGE`), which makes senders cache it
 only briefly and easier to strip (the RFC recommends at least two weeks); or an `mx` set
@@ -426,9 +460,16 @@ that does **not cover** a real MX host (`MTASTS-MX-MISMATCH`), a self-inflicted 
 service: a sender that enforces MTA-STS refuses to deliver to that MX.
 
 **What the tool checks.** It reads the TXT and, if present, **fetches the policy
-over HTTPS** and checks the `mode`, the authorised `mx` and the `max_age`; it also
+over HTTPS** (served as `text/plain`, which a sender should check, RFC 8461 §3.2: with any
+other type it discards it, and `MTASTS-UNREACHABLE` says why) and checks the `mode`, the
+authorised `mx` and the `max_age`; it also
 **validates the certificate** of the `mta-sts.` endpoint against the system trust store
-and the host name (RFC 8461 3.3), warning if it is not valid.
+and the host name (RFC 8461 3.3), warning if it is not valid. What did not answer is not a
+defect: a policy fetch or a certificate retrieval that times out, is cut or meets a server that
+accepts and stays silent gives neither `MTASTS-UNREACHABLE` nor `MTASTS-POLICY-CERT-INVALID`,
+but a query without an answer (`DNS-LOOKUP-FAILED` or `DOMAIN-LOOKUP-FAILED`): the domain reads
+as incomplete, the policy neither protects nor fails to, and STARTTLS-STRIPPABLE is not
+asserted. The same when the certificate was not checked (`--no-trust`).
 
 ---
 
@@ -622,7 +663,10 @@ classic misconfigurations. The tool looks at three:
   `STLS`. → `SMTP-AUTH-CLEARTEXT`, `IMAP-CLEARTEXT-LOGIN`, `POP3-CLEARTEXT-LOGIN`.
 - **Deprecated SASL mechanism**: even over TLS, advertising `CRAM-MD5` or `DIGEST-MD5` is a
   problem: they use MD5 and force the server to store credentials in a **recoverable** form, so
-  a mailstore breach exposes them (RFC 8314 recommends `PLAIN` over TLS or `SCRAM-SHA-256`). →
+  a mailstore breach exposes them (RFC 8314 recommends `PLAIN` over TLS or `SCRAM-SHA-256`).
+  The mechanisms are read before TLS and **inside it too** (after STARTTLS and on 465/993/995,
+  with `EHLO`, `CAPABILITY` or `CAPA`): a server with `smtpd_tls_auth_only` or Dovecot's
+  defaults announces them only there, and hiding them behind TLS does not stop their use. →
   `WEAK-SASL-MECHANISM`.
 - **User enumeration** (`VRFY`/`EXPN`): if the server **confirms** addresses with
   `VRFY` or expands lists with `EXPN`, an attacker can harvest valid recipients for
@@ -654,4 +698,5 @@ The tool separates two levels:
 
 So at a glance you know both whether the **channel** is encrypted and authenticated
 and whether the **domain** is protected against impersonation — the two halves of
-mail security.
+mail security. Exactly how each grade comes out, with every cap and computed examples,
+is in [scoring and grades](politica-puntuacion.md).

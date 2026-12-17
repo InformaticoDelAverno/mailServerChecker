@@ -1,116 +1,1078 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>mailServerChecker</title>
+<!--
+  The page of the web front end. One file, no dependency, nothing loaded from
+  anywhere: the server's CSP is default-src 'none' plus this inline style and
+  script. COMMON marks what is the same in the three checkers (ssh, web,
+  mail); MAIL marks what this domain adds (its advanced options, its labels).
+  The contract with the server is in web/README.md («Contrato común»).
+-->
 <style>
-  :root { color-scheme: light dark; }
-  body { font: 15px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
-  h1 { font-size: 1.4rem; margin-bottom: .2rem; }
-  p.sub { color: #666; margin-top: 0; }
-  label { display: block; font-weight: 600; margin: 1rem 0 .25rem; }
-  textarea, input { width: 100%; box-sizing: border-box; font: inherit; padding: .4rem; }
-  textarea { min-height: 7rem; font-family: ui-monospace, monospace; }
-  .row { display: flex; gap: 1rem; }
-  .row > div { flex: 1; }
-  button { font: inherit; font-weight: 600; padding: .5rem 1rem; margin-top: 1rem; cursor: pointer; }
-  progress { width: 100%; margin-top: 1rem; }
-  #summary { margin-top: 1rem; padding: .75rem; border: 1px solid #8886; border-radius: .4rem; }
-  #downloads a { display: inline-block; margin: .25rem .5rem .25rem 0; }
-  .err { color: #b00; }
-  footer { color: #888; margin-top: 2rem; font-size: .85rem; }
+/* ===== COMMON: design tokens (the palette of reporting/html.py) ===== */
+:root {
+  color-scheme: light dark;
+  --bg: #f5f6f8; --surface: #ffffff; --surface-alt: #f0f2f5; --border: #d9dee5;
+  --text: #1b1f24; --muted: #5c6773; --accent: #2563eb; --accent-ink: #ffffff;
+  --ok: #17803d; --ok-bg: #e7f6ec; --acceptable: #1d4ed8; --acceptable-bg: #e6edfe;
+  --weak: #a35a00; --weak-bg: #fdf0dc; --insecure: #b3261e; --insecure-bg: #fbe6e4;
+  --info: #55606d; --info-bg: #eceff3;
+  --radius: 10px; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171c; --surface: #1c2027; --surface-alt: #232830; --border: #333b46;
+    --text: #e6e9ee; --muted: #9aa5b1; --accent: #7aa2f7; --accent-ink: #0b1220;
+    --ok: #4ade80; --ok-bg: #14301f; --acceptable: #7aa2f7; --acceptable-bg: #172136;
+    --weak: #fbbf24; --weak-bg: #33260a; --insecure: #f87171; --insecure-bg: #3a1a18;
+    --info: #9aa5b1; --info-bg: #242a32; --shadow: none;
+  }
+}
+/* ===== COMMON: layout and components ===== */
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text);
+       font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+.wrap { max-width: 1100px; margin: 0 auto; padding: 0 16px; }
+a { color: var(--accent); }
+h1, h2, h3 { line-height: 1.25; margin: 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+header.top { background: var(--surface); border-bottom: 1px solid var(--border); }
+header.top .wrap { display: flex; align-items: center; gap: 12px; min-height: 56px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.05rem; }
+.brand svg { flex: none; }
+.version { font-weight: 500; font-size: .75rem; color: var(--muted); border: 1px solid var(--border);
+           border-radius: 999px; padding: 1px 8px; }
+.spacer { flex: 1; }
+.langs { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.langs button { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: .85rem;
+                font-weight: 600; padding: 5px 12px; cursor: pointer; }
+.langs button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+
+.hero { padding: 28px 0 8px; }
+.hero h1 { font-size: 1.65rem; letter-spacing: -.01em; }
+.hero p { margin: .5rem 0 0; color: var(--muted); max-width: 70ch; }
+
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+        box-shadow: var(--shadow); padding: 20px; margin: 16px 0; }
+.card h2 { font-size: 1.15rem; }
+.card h3 { font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-bottom: 10px; }
+fieldset { border: 0; margin: 0 0 18px; padding: 0; min-width: 0; }
+legend { font-weight: 700; font-size: 1rem; padding: 0; margin-bottom: 6px; }
+label { font-weight: 600; font-size: .9rem; }
+.hint { color: var(--muted); font-size: .85rem; margin: 2px 0 8px; }
+input[type=text], input[type=number], input[type=search], textarea, select {
+  width: 100%; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg); color: var(--text); font: inherit; }
+input[type=text]:focus, input[type=number]:focus, input[type=search]:focus, textarea:focus, select:focus {
+  border-color: var(--accent); outline: 2px solid color-mix(in srgb, var(--accent) 30%, transparent); outline-offset: 0; }
+input:disabled { opacity: .55; }
+textarea { font-family: var(--mono); font-size: .85rem; min-height: 110px; resize: vertical; }
+input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); margin: 0; flex: none; }
+.field { margin: 12px 0; }
+.field > label { display: block; margin-bottom: 4px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.grid .field { margin: 0; display: flex; flex-direction: column; justify-content: flex-end; }
+.check { display: flex; gap: 10px; align-items: flex-start; margin: 10px 0; font-weight: 500; }
+.check input { margin-top: 2px; }
+.check small { display: block; color: var(--muted); font-weight: 400; }
+.inline-number { display: flex; align-items: center; gap: 8px; margin: 4px 0 0 28px; }
+.inline-number input { width: 110px; }
+.inline-number span { color: var(--muted); font-size: .85rem; }
+
+/* the standards: one list, two boxes per row */
+.std-tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.std-tools input { flex: 1 1 220px; }
+.std-count { color: var(--muted); font-size: .85rem; white-space: nowrap; }
+.std { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.std-head, .std-row { display: grid; grid-template-columns: 1fr 76px 76px; align-items: center; }
+.std-head { background: var(--surface-alt); font-size: .75rem; font-weight: 700; text-transform: uppercase;
+            letter-spacing: .05em; color: var(--muted); padding: 7px 12px; }
+.std-head span:not(:first-child), .std-row .cell { text-align: center; }
+.std-body { max-height: 330px; overflow-y: auto; }
+.std-row { padding: 7px 12px; border-top: 1px solid var(--border); }
+.std-row:first-child { border-top: 0; }
+.std-row.all { background: color-mix(in srgb, var(--accent) 7%, var(--surface)); }
+.std-row[hidden] { display: none; }
+.std-name { font-weight: 600; font-size: .9rem; min-width: 0; overflow-wrap: anywhere; cursor: pointer; }
+.std-name small { display: block; font-weight: 400; color: var(--muted); font-size: .78rem; }
+.std-row .cell { display: flex; justify-content: center; }
+
+details.advanced { border: 1px solid var(--border); border-radius: 8px; margin: 18px 0; background: var(--bg); }
+details.advanced > summary { cursor: pointer; padding: 12px 14px; font-weight: 700; list-style: none; display: flex; gap: 8px; align-items: center; }
+details.advanced > summary::-webkit-details-marker { display: none; }
+details.advanced > summary::before { content: "▸"; color: var(--muted); transition: transform .15s; }
+details.advanced[open] > summary::before { transform: rotate(90deg); }
+details.advanced > summary small { color: var(--muted); font-weight: 400; }
+.advanced-body { padding: 4px 14px 14px; border-top: 1px solid var(--border); }
+.advanced-body fieldset { margin-top: 14px; }
+
+.actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+button.primary { border: 0; border-radius: 8px; background: var(--accent); color: var(--accent-ink);
+                 font: inherit; font-weight: 700; padding: 11px 26px; cursor: pointer; }
+button.primary:disabled { opacity: .55; cursor: progress; }
+button.secondary { border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
+                   color: var(--text); font: inherit; font-size: .85rem; padding: 6px 12px; cursor: pointer; }
+
+.alert { border: 1px solid var(--insecure); background: var(--insecure-bg); color: var(--insecure);
+         border-radius: 8px; padding: 10px 14px; margin: 12px 0 0; font-weight: 600; }
+.alert[hidden] { display: none; }
+
+/* progress */
+.progress-line { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-weight: 600; }
+progress { width: 100%; height: 10px; margin: 10px 0 6px; accent-color: var(--accent); }
+.recent { list-style: none; padding: 0; margin: 6px 0 0; font-size: .85rem; color: var(--muted); }
+.recent li { display: flex; gap: 8px; align-items: center; padding: 2px 0; overflow-wrap: anywhere; }
+
+/* result */
+.result-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-top: 28px; }
+.result-head h2 { font-size: 1.35rem; }
+.result-head span { color: var(--muted); font-size: .9rem; }
+.result-head h2:focus { outline: none; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-top: 14px; }
+.stat { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--info);
+        border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow); min-width: 0; }
+.stat .label { font-size: .75rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 700; }
+.stat .value { font-size: 1.9rem; font-weight: 750; line-height: 1.15; margin-top: 4px; overflow-wrap: anywhere; }
+.stat .sub { color: var(--muted); font-size: .85rem; margin-top: 2px; overflow-wrap: anywhere; }
+.stat.ok { border-left-color: var(--ok); } .stat.ok .value { color: var(--ok); }
+.stat.bad { border-left-color: var(--insecure); background: var(--insecure-bg); } .stat.bad .value { color: var(--insecure); }
+.stat.warn { border-left-color: var(--weak); } .stat.warn .value { color: var(--weak); }
+.stat ul { margin: 6px 0 0; padding-left: 18px; font-size: .82rem; }
+
+.chip { display: inline-block; border-radius: 6px; padding: 0 8px; font-weight: 700; font-size: .78rem;
+        line-height: 1.7; white-space: nowrap; background: var(--info-bg); color: var(--info); }
+.g-Aplus, .g-A { background: var(--ok-bg); color: var(--ok); }
+.g-B { background: var(--acceptable-bg); color: var(--acceptable); }
+.g-C, .g-D, .g-E { background: var(--weak-bg); color: var(--weak); }
+.g-F, .sev-critical, .sev-high, .chip.bad { background: var(--insecure-bg); color: var(--insecure); }
+.sev-medium { background: var(--weak-bg); color: var(--weak); }
+.grade-big { font-size: 1.9rem; padding: 0 12px; border-radius: 8px; }
+
+.fix { list-style: none; margin: 0; padding: 0; }
+.fix li { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; padding: 9px 0; border-top: 1px solid var(--border); }
+.fix li:first-child { border-top: 0; padding-top: 0; }
+.fix .chip { align-self: start; min-width: 72px; text-align: center; margin-top: 1px; }
+.fix .where { font-family: var(--mono); font-size: .82rem; color: var(--muted); overflow-wrap: anywhere; }
+.fix .what { overflow-wrap: anywhere; }
+.nothing { color: var(--ok); font-weight: 600; margin: 0; }
+
+.downloads { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.dl { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; text-align: left; border: 1px solid var(--border);
+      border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; padding: 10px 12px; cursor: pointer; }
+.dl:hover { border-color: var(--accent); }
+.dl .name { font-weight: 700; }
+.dl .ext { font-family: var(--mono); font-size: .75rem; color: var(--muted); align-self: center; }
+.dl .desc { grid-column: 1 / -1; color: var(--muted); font-size: .8rem; line-height: 1.4; }
+
+.report-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.report-head h3 { margin: 0; }
+iframe.report { display: block; width: 100%; height: 900px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.muted { color: var(--muted); }
+.more { color: var(--muted); font-size: .85rem; margin: 4px 0 0; }
+
+.history { list-style: none; margin: 0; padding: 0; }
+.history button { width: 100%; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; text-align: left;
+                  border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text);
+                  font: inherit; padding: 8px 12px; margin: 6px 0 0; cursor: pointer; }
+.history button[aria-current="true"] { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.history .when { font-family: var(--mono); font-size: .8rem; color: var(--muted); }
+.history .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+footer { color: var(--muted); font-size: .82rem; padding: 24px 0 48px; }
+
+/* the server's settings: shown, never offered */
+.settings { list-style: none; margin: 4px 0 0; padding: 0; }
+.setting { padding: 12px 0; border-top: 1px solid var(--border); }
+.setting:first-child { border-top: 0; }
+.setting-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.setting-name { font-weight: 700; }
+.state { display: inline-flex; align-items: center; gap: 6px; border: 1px solid currentColor; border-radius: 999px;
+         padding: 1px 10px; font-size: .8rem; font-weight: 700; white-space: nowrap; }
+.state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.state-on { color: var(--ok); background: var(--ok-bg); }
+.state-off { color: var(--muted); background: var(--surface-alt); }
+.state-off::before { background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+.state-empty { color: var(--insecure); background: var(--insecure-bg); }
+.setting-effect { margin: 6px 0 0; }
+.setting-how { margin: 4px 0 0; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+.setting-how code { font-family: var(--mono); font-size: .78rem; background: var(--surface-alt);
+                    border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+.note-line { display: block; }
+.note-line + .note-line { margin-top: 6px; }
+.notice { border: 1px solid var(--border); border-left: 4px solid var(--weak); background: var(--surface);
+          border-radius: 8px; padding: 10px 14px; margin: 14px 0 0; }
+[hidden] { display: none !important; }
+@media (max-width: 560px) {
+  .hero h1 { font-size: 1.35rem; }
+  .card { padding: 16px; }
+  .std-head, .std-row { grid-template-columns: 1fr 62px 62px; }
+  button.primary { width: 100%; }
+  iframe.report { height: 700px; border: 0; border-radius: 0; }
+  .report-card { padding: 12px 0 0; overflow: hidden; }
+  .report-card .report-head { padding: 0 16px; }
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .stat { padding: 12px; }
+  .stat .value { font-size: 1.35rem; }
+}
 </style>
 </head>
 <body>
-<h1>mailServerChecker</h1>
-<p class="sub">Audit the transport and the security policy of mail servers.</p>
-
-<label for="targets">Mail domains or servers, one per line</label>
-<textarea id="targets" placeholder="example.com&#10;mx1.example.com:587&#10;# a domain resolves its MX and its SPF/DKIM/DMARC/MTA-STS policy"></textarea>
-
-<div class="row">
-  <div>
-    <label for="port">Port(s) for hosts without one</label>
-    <input id="port" placeholder="25 (or 25,465,587)">
+<header class="top">
+  <div class="wrap">
+    <div class="brand">
+      <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <rect x="2.5" y="5" width="19" height="14" rx="2.5" fill="currentColor" opacity=".9"/>
+        <path d="M3.5 6.5l8.5 6.5 8.5-6.5" fill="none" stroke="var(--surface)" stroke-width="1.8"/>
+      </svg>
+      <span>mailServerChecker</span>
+      <span class="version" id="version"></span>
+    </div>
+    <span class="spacer"></span>
+    <div class="langs" role="group" aria-label="Language / Idioma">
+      <button type="button" value="en" lang="en" aria-pressed="true">EN</button>
+      <button type="button" value="es" lang="es" aria-pressed="false">ES</button>
+    </div>
   </div>
-  <div>
-    <label for="timeout">Timeout (seconds)</label>
-    <input id="timeout" type="number" value="6" min="0.1" max="120" step="0.1">
-  </div>
-</div>
+</header>
 
-<button id="scan">Scan</button>
-<p id="error" class="err" hidden></p>
-<progress id="progress" hidden></progress>
+<main class="wrap">
+  <section class="hero">
+    <h1 data-i18n="title">Check the security of your mail servers</h1>
+    <p data-i18n="tagline">The TLS of every exchanger and mailbox service, certificates and DANE, SPF, DKIM, DMARC and MTA-STS, and conformance with standards: the same scan as the command line, with the report right here.</p>
+  </section>
 
-<div id="summary" hidden></div>
-<div id="downloads" hidden><strong>Download the report:</strong><br></div>
+  <form id="form" class="card" novalidate>
+    <fieldset>
+      <legend data-i18n="targets">Domains or mail servers to check</legend>
+      <p class="hint" id="targets_hint" data-i18n="targets_hint">One or more, separated by spaces. A domain (or user@domain) has its MX, its services and its DNS policy audited; host:port, an IP or [IPv6]:port probes that one service.</p>
+      <input type="text" id="targets" name="targets" aria-describedby="targets_hint" autocomplete="off"
+             spellcheck="false" placeholder="example.com mx1.example.com:587" data-i18n-label="targets">
+    </fieldset>
 
-<footer>The same scan and the same reports as the command line and the MCP interface.</footer>
+    <fieldset>
+      <legend data-i18n="profiles">Standards</legend>
+      <p class="hint" data-i18n="profiles_hint">Evaluate shows how each domain and service measures up; require also marks the scan as failed when one does not comply. None picked: none evaluated.</p>
+      <div class="std-tools">
+        <input type="search" id="std_filter" data-i18n-ph="filter" placeholder="Filter standards" aria-label="Filter standards" data-i18n-label="filter">
+        <span class="std-count" id="std_count" aria-live="polite"></span>
+      </div>
+      <div class="std">
+        <div class="std-head" aria-hidden="true">
+          <span data-i18n="standard">Standard</span><span data-i18n="evaluate">Evaluate</span><span data-i18n="require">Require</span>
+        </div>
+        <div class="std-body" id="std_list"></div>
+      </div>
+    </fieldset>
+
+    <details class="advanced" id="advanced">
+      <summary><span data-i18n="advanced">Advanced options</span> <small data-i18n="advanced_hint">Ports, connection, active probes, report, inventory</small></summary>
+      <div class="advanced-body">
+        <!-- ===== MAIL: the options of this domain ===== -->
+        <fieldset>
+          <legend data-i18n="connection">Connection</legend>
+          <div class="field">
+            <label for="port" data-i18n="ports">Ports to probe</label>
+            <p class="hint" id="ports_hint" data-i18n="ports_hint">On each exchanger of a domain and on a host given without a port, separated by commas. Empty: 25. A domain's submission, IMAP and POP3 services are also found through its SRV records.</p>
+            <input type="text" id="port" inputmode="numeric" autocomplete="off" spellcheck="false"
+                   aria-describedby="ports_hint" placeholder="25,465,587,993,995">
+          </div>
+          <div class="grid">
+            <div class="field"><label for="timeout" data-i18n="timeout">Timeout (seconds)</label>
+              <input type="number" id="timeout" inputmode="decimal" value="6" min="0.1" step="0.1"></div>
+            <div class="field"><label for="concurrency" data-i18n="concurrency">Targets in parallel</label>
+              <input type="number" id="concurrency" inputmode="numeric" value="1" min="1"></div>
+            <div class="field"><label for="retries" data-i18n="retries">Attempts per service</label>
+              <input type="number" id="retries" inputmode="numeric" value="1" min="1"></div>
+          </div>
+          <div class="field">
+            <label for="sni" data-i18n="sni">TLS name to send (SNI, optional)</label>
+            <p class="hint" id="sni_hint" data-i18n="sni_hint">For a target given as an IP address, which carries no name of its own.</p>
+            <input type="text" id="sni" autocomplete="off" spellcheck="false" aria-describedby="sni_hint" placeholder="mx1.example.com">
+          </div>
+          <div class="field">
+            <label for="dns_servers" data-i18n="dns_servers">DNS servers (optional, IPv4, separated by spaces)</label>
+            <p class="hint" id="dns_hint" data-i18n="dns_hint">Every lookup of the scan (MX, SPF, DKIM, DMARC, DANE, DNSSEC) asks these instead of the server's resolver.</p>
+            <input type="text" id="dns_servers" autocomplete="off" spellcheck="false" aria-describedby="dns_hint" placeholder="9.9.9.9 1.1.1.1">
+          </div>
+        </fieldset>
+
+        <fieldset id="active_set" hidden>
+          <legend data-i18n="checks">Active probes</legend>
+          <label class="check"><input type="checkbox" id="active">
+            <span><span data-i18n="active">Run the active probes</span>
+            <small data-i18n="active_hint">Heartbleed, CCS injection, ROBOT, renegotiation, Logjam, STARTTLS injection, open relay, VRFY/EXPN and revocation. Crafted traffic that can disrupt a fragile server: only for servers you may test.</small></span></label>
+        </fieldset>
+
+        <!-- ===== COMMON: presentation of the report ===== -->
+        <fieldset>
+          <legend data-i18n="output">Report</legend>
+          <label class="check"><input type="checkbox" id="summary_only">
+            <span data-i18n="summary_only">Summary only</span></label>
+          <label class="check"><input type="checkbox" id="notes">
+            <span data-i18n="notes">Explain each algorithm</span></label>
+          <label class="check"><input type="checkbox" id="no_config_suggestions">
+            <span data-i18n="no_config">Leave out the suggested Postfix/Dovecot configuration and DNS records</span></label>
+          <div class="field" style="max-width:260px">
+            <label for="expiry_window" data-i18n="expiry_window">Expiry calendar (days ahead)</label>
+            <input type="number" id="expiry_window" inputmode="numeric" value="90" min="0" max="3650">
+          </div>
+        </fieldset>
+
+        <!-- ===== MAIL: the inventory, as in a file passed with -f ===== -->
+        <fieldset>
+          <legend data-i18n="inventory">Inventory</legend>
+          <p class="hint" id="inventory_hint" data-i18n="inventory_hint">One target per line, as in a file passed with -f: whatever follows the target is its label, and # starts a comment.</p>
+          <textarea id="inventory" spellcheck="false" aria-describedby="inventory_hint" data-i18n-label="inventory"
+                    placeholder="example.com   main domain&#10;mx2.example.com:587   submission"></textarea>
+        </fieldset>
+        <p class="hint" data-i18n="settings_pointer">What the server decides and this form does not (listed in «Server settings», at the end of the page).</p>
+      </div>
+    </details>
+
+    <div class="actions">
+      <button type="submit" class="primary" id="go" data-i18n="scan">Scan</button>
+      <span class="hint" data-i18n="scan_hint">Nothing is stored: the scan lives in this server's memory.</span>
+    </div>
+    <div class="alert" id="form_error" role="alert" hidden></div>
+  </form>
+
+  <!-- ===== COMMON: progress, result, history ===== -->
+  <section class="card" id="progress" role="status" aria-live="polite" aria-atomic="false" hidden>
+    <div class="progress-line"><span id="progress_text"></span><span id="progress_count" class="muted"></span></div>
+    <progress id="bar" value="0" max="1" aria-labelledby="progress_text"></progress>
+    <ul class="recent" id="recent"></ul>
+  </section>
+
+  <section id="result" hidden aria-labelledby="result_title">
+    <div class="result-head">
+      <h2 id="result_title" tabindex="-1" data-i18n="result">Result</h2>
+      <span id="result_meta"></span>
+    </div>
+    <div class="alert" id="result_error" role="alert" hidden></div>
+    <div id="result_body">
+      <div class="cards" id="cards"></div>
+      <p class="notice" id="active_notice" role="note" hidden></p>
+      <div class="card" id="fix_first_card">
+        <h3 data-i18n="fix_first">Fix first</h3>
+        <div id="fix_first"></div>
+      </div>
+      <div class="card">
+        <h3 data-i18n="downloads">Download the report</h3>
+        <p class="hint" data-i18n="downloads_hint">One scan, every format, in the language selected above.</p>
+        <div class="downloads" id="downloads"></div>
+      </div>
+      <div class="card report-card">
+        <div class="report-head"><h3 data-i18n="full_report">Full report</h3>
+          <span class="muted" id="report_state" aria-live="polite"></span></div>
+        <iframe class="report" id="report" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+                title="Full report" data-i18n-label="full_report" referrerpolicy="no-referrer"></iframe>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" id="history_panel" hidden aria-labelledby="history_title">
+    <h3 id="history_title" data-i18n="history">Scans in this session</h3>
+    <ul class="history" id="history"></ul>
+  </section>
+  <!-- ===== COMMON: what the server decided, shown and never offered ===== -->
+  <section class="card" id="settings_panel" aria-labelledby="settings_title" hidden>
+    <h2 id="settings_title" data-i18n="settings">Server settings</h2>
+    <p class="hint" data-i18n="settings_hint">Set by whoever runs this web front end; they cannot be changed from the form. What each one means for your scans:</p>
+    <ul class="settings" id="settings"></ul>
+  </section>
+</main>
+
+<footer class="wrap">
+  <p data-i18n="cli_only">History, comparison and reanalysis of saved reports stay on the command line: they need the operator's files.</p>
+</footer>
 
 <script>
 "use strict";
+// ======================================================================
+// COMMON: texts. Keys used by data-i18n* attributes and by the script.
+// MAIL: the labels of this domain's options (ports … no_config, set_active_probes,
+// set_chain_validation, active_off).
+// ======================================================================
+const I18N = {
+  en: {
+    title: "Check the security of your mail servers",
+    tagline: "The TLS of every exchanger and mailbox service, certificates and DANE, SPF, DKIM, DMARC and MTA-STS, and conformance with standards: the same scan as the command line, with the report right here.",
+    targets: "Domains or mail servers to check", targets_hint: "One or more, separated by spaces. A domain (or user@domain) has its MX, its services and its DNS policy audited; host:port, an IP or [IPv6]:port probes that one service.",
+    profiles: "Standards", profiles_hint: "Evaluate shows how each domain and service measures up; require also marks the scan as failed when one does not comply. None picked: none evaluated.",
+    filter: "Filter standards", standard: "Standard", evaluate: "Evaluate", require: "Require",
+    all_standards: "All standards", std_count: "{e} evaluated · {r} required", std_all: "all",
+    advanced: "Advanced options", advanced_hint: "Ports, connection, active probes, report, inventory",
+    connection: "Connection", ports: "Ports to probe",
+    ports_hint: "On each exchanger of a domain and on a host given without a port, separated by commas. Empty: 25. A domain's submission, IMAP and POP3 services are also found through its SRV records.",
+    timeout: "Timeout (seconds)", concurrency: "Targets in parallel", retries: "Attempts per service",
+    sni: "TLS name to send (SNI, optional)", sni_hint: "For a target given as an IP address, which carries no name of its own.",
+    dns_servers: "DNS servers (optional, IPv4, separated by spaces)",
+    dns_hint: "Every lookup of the scan (MX, SPF, DKIM, DMARC, DANE, DNSSEC) asks these instead of the server's resolver.",
+    checks: "Active probes", active: "Run the active probes",
+    active_hint: "Heartbleed, CCS injection, ROBOT, renegotiation, Logjam, STARTTLS injection, open relay, VRFY/EXPN and revocation. Crafted traffic that can disrupt a fragile server: only for servers you may test.",
+    output: "Report", summary_only: "Summary only", notes: "Explain each algorithm",
+    no_config: "Leave out the suggested Postfix/Dovecot configuration and DNS records", expiry_window: "Expiry calendar (days ahead)",
+    inventory: "Inventory", inventory_hint: "One target per line, as in a file passed with -f: whatever follows the target is its label, and # starts a comment.",
+    scan: "Scan", scan_hint: "Nothing is stored: the scan lives in this server's memory.",
+    cli_only: "History, comparison and reanalysis of saved reports stay on the command line: they need the operator's files.",
+    starting: "Starting the scan…", scanning: "Scanning…", progress: "{done} of {total}",
+    unreachable_short: "unreachable",
+    result: "Result", result_meta: "{n} targets · {s} services · started {when}", result_meta_one: "1 target · {s} services · started {when}",
+    result_meta_one_one: "1 target · 1 service · started {when}", result_meta_many_one: "{n} targets · 1 service · started {when}",
+    reachable: "Reachable services", unreachable: "Unreachable services", worst_grade: "Worst grade", average: "Average score {score}",
+    no_grade: "no reachable service", required_std: "Required standards", required_none: "None",
+    required_none_sub: "pick «Require» to make the scan fail", required_met: "pass",
+    required_failed: "fail", required_unassessed: "not assessed", evaluated_n: "{n} standards evaluated",
+    fix_first: "Fix first", fix_nothing: "Nothing critical or high to fix.",
+    downloads: "Download the report", downloads_hint: "One scan, every format, in the language selected above.",
+    full_report: "Full report", report_loading: "Loading the report…", report_failed: "The report could not be shown: {msg}",
+    history: "Scans in this session", history_running: "running…",
+    sev_critical: "critical", sev_high: "high",
+    fmt_console: "Console", fmt_text: "Text", fmt_html: "HTML", fmt_json: "JSON", fmt_csv: "CSV",
+    fmt_sarif: "SARIF", fmt_inventory: "Inventory", fmt_openmetrics: "OpenMetrics",
+    err_no_target: "Give at least one domain or server to check (or paste an inventory in the advanced options).",
+    err_network: "The server could not be reached. Check the connection and try again.",
+    err_http: "The server answered with an error (HTTP {status}).",
+    err_retrying: "Connection lost; retrying ({n} of {max})…",
+    err_unexpected: "Something went wrong on this page: {msg}",
+    err_token: "This deployment needs an access token: open the page with ?token=… once.",
+    err_meta: "The list of standards could not be loaded: {msg}",
+    failed: "The scan failed",
+    settings: "Server settings",
+    settings_hint: "Set by whoever runs this web front end; they cannot be changed from the form. What each one means for your scans:",
+    settings_pointer: "What the server decides and this form does not (listed in «Server settings», at the end of the page).",
+    set_state_on: "On", set_state_off: "Off", set_state_empty: "No roots",
+    set_block_private: "Private and reserved addresses refused",
+    set_block_private_on: "On: no private, loopback or reserved address is scanned (10.x, 192.168.x, 127.x…), whether it is typed in or a name resolves to it.",
+    set_block_private_off: "Off: any address this server reaches can be scanned, its internal network's too.",
+    set_block_private_how: "The administrator changes it with {env0}=1 (on); without it, off.",
+    set_token: "Access token",
+    set_token_on: "On: the page must be opened once with ?token=…; without it, nothing can be scanned.",
+    set_token_off: "Off: anyone who reaches this page can scan; any protection is in the network.",
+    set_token_how: "The administrator changes it with {env0}=secret (on); empty, off.",
+    set_active_probes: "Active probes",
+    set_active_probes_on: "On: the advanced options offer «Run the active probes» (attack traffic: Heartbleed, ROBOT, STARTTLS injection, open relay…); unticked, they are not run.",
+    set_active_probes_off: "Off: the form does not offer them; Heartbleed, CCS injection, ROBOT, renegotiation, Logjam, STARTTLS injection, open relay, VRFY/EXPN and revocation are not checked and the report shows them as not assessed.",
+    set_active_probes_how: "The administrator changes it with {env0}=1 (on); without it, off.",
+    timed_out: "This scan reached its time limit and was stopped: what it had not measured by then is not assessed, not passed.",
+    incomplete_note: "Scanned only in part ({n}): some probes kept failing for a network reason (a server limiting connections, a time limit), so the verdict cannot be better than unknown: {list}.",
+    target_errors_note: "Not scanned completely: {list}.",
+    um_protocols: "protocol versions", um_ciphers: "cipher suites", um_groups: "key-exchange groups",
+    um_signatures: "signature algorithms", um_certificate: "the certificate", um_features: "TLS hardening features",
+    um_starttls: "the STARTTLS dialogue", um_active: "the active probes",
+    um_aia: "the intermediate named by AIA (to complete the chain)", um_revocation: "revocation (OCSP, CRL)", um_dane: "DANE (the TLSA lookup)", um_caa: "CAA (the lookup)",
+    trust_note: "Certificate trust was not evaluated on {n} service(s) (no trust store, or trust checking off): their grades do not include the cap for an untrusted chain.",
+    active_off: "Active probes not run: Heartbleed, CCS injection, ROBOT, renegotiation, Logjam, STARTTLS injection, open relay, VRFY/EXPN and revocation were not checked; they are not assessed, not passed.",
+    set_chain_validation: "Certificate chain validation",
+    set_chain_validation_on: "On: every certificate chain is checked against {roots} trusted roots ({source}); a chain that reaches none of them is reported as untrusted.",
+    set_chain_validation_off: "Off: nobody checks whether a chain reaches a trusted root; the report says trust was not checked.",
+    set_chain_validation_empty: "No roots: the trust store is empty, so no chain can come out as trusted. The administrator has to fix it.",
+    set_chain_validation_how: "The administrator changes it with {env0}=/path/roots.pem (own roots) or {env1}=1 (off); without either, the system store.",
+    set_src_system: "the system store", set_src_bundle: "this deployment's own bundle", set_src_none: "none",
+  },
+  es: {
+    title: "Comprueba la seguridad de tus servidores de correo",
+    tagline: "El TLS de cada intercambiador y servicio de buzón, los certificados y DANE, SPF, DKIM, DMARC y MTA-STS, y la conformidad con normativas: el mismo escaneo que la línea de órdenes, con el informe aquí mismo.",
+    targets: "Dominios o servidores de correo que comprobar", targets_hint: "Uno o varios, separados por espacios. De un dominio (o usuario@dominio) se auditan sus MX, sus servicios y su política DNS; host:puerto, una IP o [IPv6]:puerto sondea ese servicio.",
+    profiles: "Normativas", profiles_hint: "Evaluar muestra cómo queda cada dominio y servicio; exigir además da el escaneo por fallido si alguno no cumple. Si no eliges ninguna, no se evalúa ninguna.",
+    filter: "Filtrar normativas", standard: "Normativa", evaluate: "Evaluar", require: "Exigir",
+    all_standards: "Todas las normativas", std_count: "{e} evaluadas · {r} exigidas", std_all: "todas",
+    advanced: "Opciones avanzadas", advanced_hint: "Puertos, conexión, sondas activas, informe, inventario",
+    connection: "Conexión", ports: "Puertos que sondear",
+    ports_hint: "En cada intercambiador de un dominio y en un host dado sin puerto, separados por comas. Vacío: 25. Los servicios de envío, IMAP y POP3 de un dominio se encuentran también por sus registros SRV.",
+    timeout: "Tiempo de espera (segundos)", concurrency: "Objetivos en paralelo", retries: "Intentos por servicio",
+    sni: "Nombre TLS que enviar (SNI, opcional)", sni_hint: "Para un objetivo dado como dirección IP, que no lleva nombre propio.",
+    dns_servers: "Servidores DNS (opcional, IPv4, separados por espacios)",
+    dns_hint: "Todas las consultas del escaneo (MX, SPF, DKIM, DMARC, DANE, DNSSEC) se hacen a estos en vez de al resolvedor del servidor.",
+    checks: "Sondas activas", active: "Lanzar las sondas activas",
+    active_hint: "Heartbleed, inyección CCS, ROBOT, renegociación, Logjam, inyección STARTTLS, relé abierto, VRFY/EXPN y revocación. Tráfico manipulado que puede tumbar un servidor frágil: solo en servidores que puedas probar.",
+    output: "Informe", summary_only: "Solo el resumen", notes: "Explicar cada algoritmo",
+    no_config: "Omitir la configuración de Postfix/Dovecot y los registros DNS sugeridos", expiry_window: "Calendario de caducidades (días vista)",
+    inventory: "Inventario", inventory_hint: "Un objetivo por línea, como en un fichero pasado con -f: lo que sigue al objetivo es su etiqueta, y # empieza un comentario.",
+    scan: "Escanear", scan_hint: "No se guarda nada: el escaneo vive en la memoria de este servidor.",
+    cli_only: "El histórico, la comparación y el reanálisis de informes guardados siguen en la línea de órdenes: necesitan ficheros del operador.",
+    starting: "Empezando el escaneo…", scanning: "Escaneando…", progress: "{done} de {total}",
+    unreachable_short: "inaccesible",
+    result: "Resultado", result_meta: "{n} objetivos · {s} servicios · empezado {when}", result_meta_one: "1 objetivo · {s} servicios · empezado {when}",
+    result_meta_one_one: "1 objetivo · 1 servicio · empezado {when}", result_meta_many_one: "{n} objetivos · 1 servicio · empezado {when}",
+    reachable: "Servicios accesibles", unreachable: "Servicios inaccesibles", worst_grade: "Peor nota", average: "Puntuación media {score}",
+    no_grade: "ningún servicio accesible", required_std: "Normativas exigidas", required_none: "Ninguna",
+    required_none_sub: "marca «Exigir» para que el escaneo falle", required_met: "cumple",
+    required_failed: "incumple", required_unassessed: "sin evaluar", evaluated_n: "{n} normativas evaluadas",
+    fix_first: "Arregla primero", fix_nothing: "Nada crítico ni alto que arreglar.",
+    downloads: "Descarga el informe", downloads_hint: "Un escaneo, todos los formatos, en el idioma elegido arriba.",
+    full_report: "Informe completo", report_loading: "Cargando el informe…", report_failed: "No se pudo mostrar el informe: {msg}",
+    history: "Escaneos de esta sesión", history_running: "en curso…",
+    sev_critical: "crítica", sev_high: "alta",
+    fmt_console: "Consola", fmt_text: "Texto", fmt_html: "HTML", fmt_json: "JSON", fmt_csv: "CSV",
+    fmt_sarif: "SARIF", fmt_inventory: "Inventario", fmt_openmetrics: "OpenMetrics",
+    err_no_target: "Indica al menos un dominio o servidor que comprobar (o pega un inventario en las opciones avanzadas).",
+    err_network: "No se pudo contactar con el servidor. Revisa la conexión y vuelve a intentarlo.",
+    err_http: "El servidor respondió con un error (HTTP {status}).",
+    err_retrying: "Se perdió la conexión; reintentando ({n} de {max})…",
+    err_unexpected: "Algo ha fallado en esta página: {msg}",
+    err_token: "Este despliegue necesita un token de acceso: abre la página una vez con ?token=…",
+    err_meta: "No se pudo cargar la lista de normativas: {msg}",
+    failed: "El escaneo falló",
+    settings: "Configuración del servidor",
+    settings_hint: "La fija quien administra esta web y no se cambia desde el formulario. Qué supone cada ajuste para tus escaneos:",
+    settings_pointer: "Lo que decide el servidor y no este formulario está en «Configuración del servidor», al final de la página.",
+    set_state_on: "Activado", set_state_off: "Desactivado", set_state_empty: "Sin raíces",
+    set_block_private: "Rechazo de direcciones privadas y reservadas",
+    set_block_private_on: "Activado: no se escanea ninguna dirección privada, de bucle local ni reservada (10.x, 192.168.x, 127.x…), ni escrita a mano ni porque un nombre se resuelva a ella.",
+    set_block_private_off: "Desactivado: se puede escanear cualquier dirección que alcance este servidor, también las de su red interna.",
+    set_block_private_how: "Lo cambia el administrador con {env0}=1 (activado); sin ella, desactivado.",
+    set_token: "Token de acceso",
+    set_token_on: "Activado: hay que abrir la página una vez con ?token=…; sin él no se puede escanear.",
+    set_token_off: "Desactivado: cualquiera que llegue a esta página puede escanear; la protección, si la hay, está en la red.",
+    set_token_how: "Lo cambia el administrador con {env0}=secreto (activado); vacía, desactivado.",
+    set_active_probes: "Sondas activas",
+    set_active_probes_on: "Activado: las opciones avanzadas ofrecen «Lanzar las sondas activas» (tráfico de ataque: Heartbleed, ROBOT, inyección en STARTTLS, relé abierto…); sin marcarla, no se lanzan.",
+    set_active_probes_off: "Desactivado: el formulario no las ofrece; Heartbleed, la inyección de CCS, ROBOT, la renegociación, Logjam, la inyección en STARTTLS, el relé abierto, VRFY/EXPN y la revocación no se comprueban y el informe las da como no evaluadas.",
+    set_active_probes_how: "Lo cambia el administrador con {env0}=1 (activado); sin ella, desactivado.",
+    timed_out: "Este escaneo llegó a su tiempo máximo y se detuvo: lo que no había medido para entonces queda sin evaluar, no superado.",
+    incomplete_note: "Escaneados solo en parte ({n}): algunas sondas siguieron fallando por la red (un servidor que limita las conexiones, un plazo agotado), así que el veredicto no puede ser mejor que desconocido: {list}.",
+    target_errors_note: "No se escanearon del todo: {list}.",
+    um_protocols: "versiones de protocolo", um_ciphers: "suites de cifrado", um_groups: "grupos de intercambio de claves",
+    um_signatures: "algoritmos de firma", um_certificate: "el certificado", um_features: "las defensas de TLS",
+    um_starttls: "el diálogo STARTTLS", um_active: "las sondas activas",
+    um_aia: "el intermedio que nombra el AIA (para completar la cadena)", um_revocation: "la revocación (OCSP, CRL)", um_dane: "DANE (la consulta TLSA)", um_caa: "CAA (la consulta)",
+    trust_note: "No se evaluó la confianza del certificado en {n} servicio(s) (sin almacén de confianza, o con la comprobación desactivada): sus notas no incluyen el tope por cadena no confiable.",
+    active_off: "Sondas activas no lanzadas: Heartbleed, la inyección de CCS, ROBOT, la renegociación, Logjam, la inyección en STARTTLS, el relé abierto, VRFY/EXPN y la revocación no se han comprobado; quedan sin evaluar, no superadas.",
+    set_chain_validation: "Validación de la cadena de certificados",
+    set_chain_validation_on: "Activado: la cadena de cada certificado se comprueba contra {roots} raíces de confianza ({source}); una cadena que no llega a ninguna sale como no confiable.",
+    set_chain_validation_off: "Desactivado: no se comprueba si la cadena llega a una raíz de confianza; el informe dice que la confianza no se comprobó.",
+    set_chain_validation_empty: "Sin raíces: el almacén de confianza está vacío, así que ninguna cadena puede salir como de confianza. Lo tiene que corregir el administrador.",
+    set_chain_validation_how: "Lo cambia el administrador con {env0}=/ruta/raices.pem (raíces propias) o {env1}=1 (desactivado); sin ninguna, el almacén del sistema.",
+    set_src_system: "el almacén del sistema", set_src_bundle: "el almacén propio de este despliegue", set_src_none: "ninguno",
+  },
+};
+
+// ======================================================================
+// COMMON: state, language, token, API helpers
+// ======================================================================
 const $ = (id) => document.getElementById(id);
-let formats = ["console", "json", "csv", "sarif"];
+const POLL_MS = 800, MAX_RETRIES = 6, MAX_FRAME = 200000;
+const app = {
+  lang: initialLanguage(), token: readToken(), meta: null,
+  current: null, polling: null, history: [], frameUrl: null, viewSeq: 0,
+};
 
-fetch("api/meta").then(r => r.json()).then(m => { if (m.formats) formats = m.formats; }).catch(() => {});
-
-function showError(text) {
-  const e = $("error"); e.textContent = text; e.hidden = false;
+function t(key, vars) {
+  let text = (I18N[app.lang] && I18N[app.lang][key]) || I18N.en[key] || key;
+  for (const [name, value] of Object.entries(vars || {})) text = text.split("{" + name + "}").join(String(value));
+  return text;
 }
-
-async function poll(id) {
-  const progress = $("progress");
-  for (;;) {
-    const status = await fetch("api/scan/" + id).then(r => r.json());
-    progress.max = status.total || 1;
-    progress.value = status.done || 0;
-    if (status.status === "done") { finish(id, status); return; }
-    if (status.status === "error") { progress.hidden = true; showError(status.error || "scan failed"); return; }
-    await new Promise(r => setTimeout(r, 500));
+function store(kind) { try { return window[kind]; } catch (e) { return null; } }
+function remember(kind, key, value) { try { const s = store(kind); if (s) s.setItem(key, value); } catch (e) { /* private mode */ } }
+function recall(kind, key) { try { const s = store(kind); return s ? s.getItem(key) : null; } catch (e) { return null; } }
+function initialLanguage() {
+  const saved = recall("localStorage", "lang");
+  if (saved === "en" || saved === "es") return saved;
+  return (navigator.language || "en").toLowerCase().startsWith("es") ? "es" : "en";
+}
+// The token: read from ?token= once, kept in this tab's memory and session
+// storage, and taken out of the address bar so it never lands in the history,
+// a bookmark or a screenshot. Every call sends it as a header.
+function readToken() {
+  const url = new URL(location.href);
+  const given = url.searchParams.get("token");
+  if (given) {
+    remember("sessionStorage", "token", given);
+    url.searchParams.delete("token");
+    history.replaceState(null, "", url.pathname + url.search + url.hash);
+    return given;
   }
+  return recall("sessionStorage", "token") || "";
 }
-
-function finish(id, status) {
-  $("progress").hidden = true;
-  const s = status.summary || {};
-  const sum = $("summary");
-  sum.textContent = "Targets: " + (s.targets ?? "?") + " · services: " + (s.endpoints ?? "?") +
-                    " · worst grade: " + (s.worst_grade || "-") + " · findings: " + (s.findings ?? 0);
-  sum.hidden = false;
-  const dl = $("downloads");
-  dl.querySelectorAll("a").forEach(a => a.remove());
-  for (const fmt of formats) {
-    const a = document.createElement("a");
-    a.href = "api/scan/" + id + "/report?format=" + encodeURIComponent(fmt);
-    a.textContent = fmt;
-    dl.appendChild(a);
-  }
-  dl.hidden = false;
+function withLang(path) { return path + (path.includes("?") ? "&" : "?") + "lang=" + app.lang; }
+function authHeaders(extra) {
+  const headers = Object.assign({}, extra || {});
+  if (app.token) headers["X-Auth-Token"] = app.token;
+  return headers;
 }
-
-$("scan").addEventListener("click", async () => {
-  $("error").hidden = true; $("summary").hidden = true; $("downloads").hidden = true;
-  const body = {
-    inventory: $("targets").value,
-    port: $("port").value.trim(),
-    timeout: parseFloat($("timeout").value) || 6,
-  };
-  $("progress").hidden = false; $("progress").removeAttribute("value");
+function failureOf(response, data) {
+  if (response.status === 401) return { ok: false, status: 401, code: "unauthorised", message: t("err_token") };
+  const message = (data && data.message) || t("err_http", { status: response.status });
+  return { ok: false, status: response.status, code: (data && data.error_code) || "http", message };
+}
+// Never throws: a network failure, a proxy's HTML error page or a cut
+// connection all come back as {ok: false, message}.
+async function api(path, options) {
+  let response;
   try {
-    const res = await fetch("api/scan", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const data = await res.json();
-    if (!res.ok) { $("progress").hidden = true; showError(data.error || ("HTTP " + res.status)); return; }
-    poll(data.id);
+    response = await fetch(withLang(path), Object.assign({}, options || {}, { headers: authHeaders((options || {}).headers) }));
   } catch (e) {
-    $("progress").hidden = true; showError(String(e));
+    return { ok: false, status: 0, code: "network", message: t("err_network") };
   }
+  let data = null;
+  try { data = await response.json(); } catch (e) { data = null; }
+  if (response.ok && data) return { ok: true, status: response.status, data };
+  return failureOf(response, data);
+}
+async function apiBlob(path) {
+  let response;
+  try { response = await fetch(withLang(path), { headers: authHeaders() }); }
+  catch (e) { return { ok: false, status: 0, message: t("err_network") }; }
+  if (!response.ok) {
+    let data = null;
+    try { data = await response.json(); } catch (e) { data = null; }
+    return failureOf(response, data);
+  }
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const match = /filename="([^"]+)"/.exec(disposition);
+  try { return { ok: true, blob: await response.blob(), filename: match ? match[1] : "report" }; }
+  catch (e) { return { ok: false, status: 0, message: t("err_network") }; }
+}
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs || {})) {
+    if (value === null || value === undefined || value === false) continue;
+    if (name === "class") node.className = value; else if (name === "text") node.textContent = value;
+    else node.setAttribute(name, value === true ? "" : value);
+  }
+  for (const child of children) if (child !== null && child !== undefined) node.append(child);
+  return node;
+}
+function gradeClass(grade) { return "chip g-" + String(grade || "none").replace("+", "plus"); }
+function showError(node, message) { node.textContent = message; node.hidden = !message; }
+
+// ======================================================================
+// COMMON: language switch (keeps every choice made in the form)
+// ======================================================================
+function applyLang() {
+  document.documentElement.lang = app.lang;
+  document.querySelectorAll(".langs button").forEach((b) => b.setAttribute("aria-pressed", String(b.value === app.lang)));
+  document.querySelectorAll("[data-i18n]").forEach((n) => { n.textContent = t(n.getAttribute("data-i18n")); });
+  document.querySelectorAll("[data-i18n-ph]").forEach((n) => { n.placeholder = t(n.getAttribute("data-i18n-ph")); });
+  document.querySelectorAll("[data-i18n-label]").forEach((n) => {
+    const key = n.getAttribute("data-i18n-label");
+    n.setAttribute(n.tagName === "IFRAME" ? "title" : "aria-label", t(key));
+  });
+}
+async function setLang(next) {
+  if (next === app.lang) return;
+  app.lang = next;
+  remember("localStorage", "lang", next);
+  applyLang();
+  await loadMeta();
+  renderHistory();
+  if (app.current && !app.polling) await showResult(app.current, false);
+}
+document.querySelectorAll(".langs button").forEach((b) => b.addEventListener("click", () => setLang(b.value)));
+
+// ======================================================================
+// COMMON: the standards, one list with «evaluate» and «require» per row
+// ======================================================================
+function stdBoxes(kind) { return [...document.querySelectorAll(`input[data-kind=${kind}]`)]; }
+function picks() {
+  const chosen = {};
+  for (const box of [...stdBoxes("evaluate"), ...stdBoxes("require")]) {
+    chosen[box.dataset.kind + ":" + box.value] = box.checked;
+  }
+  return chosen;
+}
+function selected(kind) {
+  const all = document.querySelector(`input[data-kind=${kind}][value=all]`);
+  if (all && all.checked) return ["all"];
+  return stdBoxes(kind).filter((b) => b.checked && b.value !== "all").map((b) => b.value);
+}
+function syncStandards() {
+  const allEval = document.querySelector("input[data-kind=evaluate][value=all]");
+  const allReq = document.querySelector("input[data-kind=require][value=all]");
+  if (!allEval || !allReq) return;
+  if (allReq.checked) allEval.checked = true;
+  for (const box of stdBoxes("evaluate")) if (box !== allEval) box.disabled = allEval.checked;
+  for (const box of stdBoxes("require")) if (box !== allReq) box.disabled = allReq.checked;
+  const total = (app.meta ? app.meta.profiles.length : 1) - 1;
+  const count = (kind) => {
+    const list = selected(kind);
+    return list[0] === "all" ? t("std_all") + " (" + total + ")" : list.length;
+  };
+  $("std_count").textContent = t("std_count", { e: count("evaluate"), r: count("require") });
+}
+function standardRow(profile, chosen) {
+  const isAll = profile.id === "all";
+  const name = isAll ? t("all_standards") : profile.name;
+  const detail = isAll ? profile.name
+    : [profile.authority, profile.edition, profile.id].filter(Boolean).join(" · ");
+  const boxId = (kind) => kind.slice(0, 2) + "-" + profile.id.replace(/[^a-z0-9-]/gi, "_");
+  const box = (kind) => el("input", {
+    type: "checkbox", id: boxId(kind), value: profile.id, "data-kind": kind,
+    "aria-label": t(kind) + ": " + name, title: profile.summary || null,
+  });
+  const row = el("div", { class: "std-row" + (isAll ? " all" : ""), "data-search": (name + " " + detail).toLowerCase() },
+    el("label", { class: "std-name", for: boxId("evaluate") }, name, el("small", { text: detail })),
+    el("span", { class: "cell" }, box("evaluate")), el("span", { class: "cell" }, box("require")));
+  for (const kind of ["evaluate", "require"]) {
+    const input = row.querySelector(`input[data-kind=${kind}]`);
+    input.checked = Boolean(chosen[kind + ":" + profile.id]);
+  }
+  return row;
+}
+function filterStandards() {
+  const needle = $("std_filter").value.trim().toLowerCase();
+  document.querySelectorAll(".std-row").forEach((row) => {
+    row.hidden = Boolean(needle) && !row.classList.contains("all") && !row.dataset.search.includes(needle);
+  });
+}
+$("std_filter").addEventListener("input", filterStandards);
+$("std_list").addEventListener("change", (event) => {
+  const box = event.target;
+  // Requiring implies evaluating: the server enforces it too.
+  if (box.dataset.kind === "require" && box.checked) {
+    const twin = document.querySelector(`input[data-kind=evaluate][value="${box.value}"]`);
+    if (twin) twin.checked = true;
+  }
+  if (box.dataset.kind === "evaluate" && !box.checked) {
+    const twin = document.querySelector(`input[data-kind=require][value="${box.value}"]`);
+    if (twin) twin.checked = false;
+  }
+  syncStandards();
 });
+async function loadMeta() {
+  const chosen = picks();
+  const reply = await api("/api/meta");
+  if (!reply.ok) { showError($("form_error"), t("err_meta", { msg: reply.message })); return; }
+  showError($("form_error"), "");
+  app.meta = reply.data;
+  $("version").textContent = "v" + app.meta.version;
+  $("std_list").replaceChildren(...app.meta.profiles.map((p) => standardRow(p, chosen)));
+  filterStandards();
+  syncStandards();
+  applyNumberLimits(app.meta.options);
+  renderSettings(app.meta.settings || []);
+  applyDomainOptions(app.meta.options);
+}
+function applyNumberLimits(options) {
+  const numbers = (options && options.numbers) || {};
+  for (const [name, spec] of Object.entries(numbers)) {
+    const input = $(name);
+    if (!input) continue;
+    input.min = spec.min; input.max = spec.max;
+  }
+}
+
+// ======================================================================
+// MAIL: the request body, from the form, and what the deployment allows
+// ======================================================================
+// Chain validation says how many roots, and from where.
+function settingVars(s) { return { roots: s.roots, source: t("set_src_" + s.source) }; }
+function words(id) { return $(id).value.split(/\s+/).filter(Boolean); }
+function number(id) { const raw = $(id).value.trim(); return raw === "" ? undefined : Number(raw); }
+function applyDomainOptions(options) {
+  const allowed = Boolean(options && options.active_allowed);
+  $("active_set").hidden = !allowed;
+  if (!allowed) $("active").checked = false;
+}
+// Whether the active probes ran: when they did not, the result says what that left unassessed.
+function renderActiveNotice(s, status) {
+  // Everything the scan did NOT measure, said in so many words (as the reports say it).
+  const notes = [];
+  if (status && status.timed_out) notes.push(t("timed_out"));
+  if (s.active_probes === false) notes.push(t("active_off"));
+  if (s.incomplete) notes.push(t("incomplete_note", { n: s.incomplete,
+    list: (s.incomplete_targets || []).map((i) => i.target + " (" + i.unmeasured.map((u) => t("um_" + u)).join(", ") + ")").join("; ")
+      + (s.incomplete_targets_more ? " " + s.incomplete_targets_more : "") }));
+  if ((s.target_errors || []).length) notes.push(t("target_errors_note", {
+    list: s.target_errors.map((e) => e.target + (e.error ? " — " + e.error : "")).join("; ")
+      + (s.target_errors_more ? " " + s.target_errors_more : "") }));
+  if (s.trust_unchecked) notes.push(t("trust_note", { n: s.trust_unchecked }));
+  for (const item of s.not_checked || []) notes.push(item.text);
+  $("active_notice").hidden = notes.length === 0;
+  $("active_notice").replaceChildren(...notes.map((text) => el("span", { class: "note-line", text })));
+}
+function requestBody() {
+  return {
+    targets: words("targets"), inventory: $("inventory").value,
+    port: $("port").value.trim(), timeout: number("timeout"), concurrency: number("concurrency"),
+    retries: number("retries"), sni: $("sni").value.trim(), dns_servers: words("dns_servers"),
+    active: $("active").checked,
+    profiles: selected("evaluate"), require: selected("require"), lang: app.lang,
+    summary_only: $("summary_only").checked, notes: $("notes").checked,
+    no_config_suggestions: $("no_config_suggestions").checked, expiry_window: number("expiry_window"),
+  };
+}
+function resultMeta(s, when) {
+  const key = (s.targets === 1 ? "result_meta_one" : "result_meta") + (s.total === 1 ? (s.targets === 1 ? "_one" : "_many_one") : "");
+  return t(key, { n: s.targets, s: s.total, when });
+}
+// The common cap of every list and its "and N more", only as /api/meta serves them
+// (reporting.common.LIST_LIMIT, rep.val.and_more): before it has loaded, nothing is cut.
+function listLimit() { return app.meta ? app.meta.list_limit : Infinity; }
+function andMore(n) { return app.meta ? app.meta.and_more.split("{n}").join(String(n)) : ""; }
+// The targets a scan was asked for: kept as a list, not as text, so the history says them
+// in the language the page is in when it is drawn.
+function requestedTargets(body) {
+  return body.targets.length ? body.targets
+    : body.inventory.split("\n").map((l) => l.split("#")[0].trim().split(/\s+/)[0]).filter(Boolean);
+}
+function describeTargets(list) {
+  const cap = listLimit();
+  return list.slice(0, cap).join(", ") + (list.length > cap ? " " + andMore(list.length - cap) : "");
+}
+
+// ======================================================================
+// COMMON: the server's settings (what /api/meta says it decided)
+// ======================================================================
+// A text with {env0}, {env1}… whose names are shown as code, with the value
+// that follows them («{env0}=1»): the exact environment variables the server
+// reads, as it sends them.
+function withCode(text, names) {
+  const nodes = [];
+  let at = 0;
+  for (const match of text.matchAll(/\{env(\d)\}(=[^\s(;,]*)?/g)) {
+    nodes.push(text.slice(at, match.index), el("code", { text: (names[Number(match[1])] || "") + (match[2] || "") }));
+    at = match.index + match[0].length;
+  }
+  nodes.push(text.slice(at));
+  return nodes;
+}
+function renderSettings(settings) {
+  $("settings_panel").hidden = !settings.length;
+  $("settings").replaceChildren(...settings.map((s) => el("li", { class: "setting" },
+    el("div", { class: "setting-head" },
+      el("span", { class: "setting-name", text: t("set_" + s.id) }),
+      el("span", { class: "state state-" + s.state, text: t("set_state_" + s.state) })),
+    el("p", { class: "setting-effect", text: t("set_" + s.id + "_" + s.state, settingVars(s)) }),
+    el("p", { class: "setting-how" }, ...withCode(t("set_" + s.id + "_how"), s.env || [])))));
+}
+
+// ======================================================================
+// COMMON: scan → progress → result
+// ======================================================================
+function busy(on) { $("go").disabled = on; $("form").setAttribute("aria-busy", String(on)); }
+$("form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (app.polling) return;
+  showError($("form_error"), "");
+  const body = requestBody();
+  if (!body.targets.length && !body.inventory.trim()) { showError($("form_error"), t("err_no_target")); $("targets").focus(); return; }
+  busy(true);
+  $("progress_text").textContent = t("starting");
+  $("progress_count").textContent = "";
+  $("recent").replaceChildren();
+  $("bar").removeAttribute("value");
+  $("progress").hidden = false;
+  $("progress").scrollIntoView({ behavior: "smooth", block: "center" });
+  const reply = await api("/api/scan", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (!reply.ok) { busy(false); $("progress").hidden = true; showError($("form_error"), reply.message); return; }
+  const entry = { id: reply.data.id, targets: requestedTargets(body), when: new Date(), summary: null, status: "running" };
+  app.history.unshift(entry);
+  app.current = entry.id;
+  app.polling = entry.id;
+  renderHistory();
+  poll(entry.id, 0);
+});
+function renderProgress(status) {
+  $("progress_text").textContent = t("scanning");
+  $("progress_count").textContent = t("progress", { done: status.done, total: status.total });
+  $("bar").max = Math.max(1, status.total);
+  $("bar").value = status.done;
+  const recent = (status.recent || []).slice(-listLimit()).reverse().map((item) => el("li", {},
+    item.ok ? el("span", { class: gradeClass(item.grade), text: item.grade || "-" })
+      : el("span", { class: "chip bad", text: t("unreachable_short") }),
+    el("span", { text: item.target })));
+  $("recent").replaceChildren(...recent);
+}
+function stopPolling(message) {
+  app.polling = null;
+  busy(false);
+  $("progress").hidden = true;
+  if (message) showError($("form_error"), message);
+}
+async function poll(id, attempt) {
+  try {
+    const lang = app.lang;
+    const reply = await api("/api/scan/" + encodeURIComponent(id));
+    if (!reply.ok) {
+      const transient = reply.status === 0 || reply.status >= 500;
+      if (transient && attempt < MAX_RETRIES) {
+        $("progress_text").textContent = t("err_retrying", { n: attempt + 1, max: MAX_RETRIES });
+        setTimeout(() => poll(id, attempt + 1), POLL_MS * (attempt + 2));
+        return;
+      }
+      markHistory(id, "error");
+      stopPolling(reply.message);
+      return;
+    }
+    const status = reply.data;
+    if (status.status === "running") {
+      renderProgress(status);
+      setTimeout(() => poll(id, 0), POLL_MS);
+      return;
+    }
+    stopPolling(status.status === "error" ? status.message || t("failed") : "");
+    markHistory(id, status.status, status.summary);
+    // Switched language while this reply was on its way: ask again, in the new one.
+    if (status.status === "done" || status.status === "timeout") await showResult(id, true, lang === app.lang ? status : null);
+  } catch (e) {
+    stopPolling(t("err_unexpected", { msg: e && e.message ? e.message : String(e) }));
+  }
+}
+function markHistory(id, status, summary) {
+  const entry = app.history.find((h) => h.id === id);
+  if (entry) { entry.status = status; if (summary) entry.summary = summary; }
+  renderHistory();
+}
+
+// -- the result ------------------------------------------------------------
+function stat(label, value, sub, tone, extra) {
+  return el("div", { class: "stat" + (tone ? " " + tone : "") },
+    el("div", { class: "label", text: label }),
+    typeof value === "string" || typeof value === "number" ? el("div", { class: "value", text: String(value) }) : value,
+    sub ? el("div", { class: "sub", text: sub }) : null, extra || null);
+}
+function profileName(id) {
+  const found = app.meta && app.meta.profiles.find((p) => p.id === id || id.startsWith(p.id + "@"));
+  return found ? found.name + (id.includes("@") ? " (" + id.split("@")[1] + ")" : "") : id;
+}
+// The worst grade as the report prints it: "≤A+" when a service scanned only in part may be
+// worse than it (its grade is a ceiling).
+function shownGrade(s) {
+  if (!s.worst_grade) return "—";
+  return (s.worst_grade_bound ? "≤" : "") + s.worst_grade;
+}
+function renderCards(s) {
+  // Capped as the reports cap it, with their "and N more" (the server's, in this language).
+  // The "and N more" is a line of its own after the list, never one more bullet.
+  const unreachableList = s.unreachable ? el("div", {}, el("ul", {}, ...s.unreachable_targets.map((u) =>
+    el("li", { text: u.target + (u.error ? " — " + u.error : "") }))),
+    s.unreachable_targets_more ? el("p", { class: "more", text: s.unreachable_targets_more }) : null) : null;
+  const grade = s.worst_grade
+    ? el("div", { class: "value" }, el("span", { class: gradeClass(s.worst_grade) + " grade-big", text: shownGrade(s) }))
+    : el("div", { class: "value muted", text: "—" });
+  const average = s.average_score === null || s.average_score === undefined ? t("no_grade") : t("average", { score: s.average_score });
+  let required;
+  const evaluated = Object.keys(s.profiles || {}).length;
+  if (!s.required.length) {
+    required = stat(t("required_std"), t("required_none"), evaluated ? t("evaluated_n", { n: evaluated }) : t("required_none_sub"));
+  } else if (s.required_failed.length) {
+    required = stat(t("required_std"), t("required_failed"), s.required_failed.map(profileName).join(", ")
+      + (s.required_failed_more ? " " + s.required_failed_more : ""), "bad");
+  } else if ((s.required_unassessed || []).length) {
+    // Never «pass» nor «fail»: what could not be assessed, and where.
+    required = stat(t("required_std"), t("required_unassessed"), s.required_unassessed.map(profileName).join(", ")
+      + (s.required_unassessed_more ? " " + s.required_unassessed_more : "")
+      + " — " + s.unassessed_targets.join(", ")
+      + (s.unassessed_targets_more ? " " + s.unassessed_targets_more : ""), "warn");
+  } else {
+    // The standards by their official names, also with «all» (never "all"), and the rest
+    // counted (rule 38).
+    required = stat(t("required_std"), t("required_met"), (s.required_met || []).map(profileName).join(", ")
+      + (s.required_met_more ? " " + s.required_met_more : ""), "ok");
+  }
+  $("cards").replaceChildren(
+    stat(t("reachable"), s.reachable + " / " + s.total, null, s.reachable === s.total ? "ok" : null),
+    stat(t("unreachable"), s.unreachable, null, s.unreachable ? "bad" : null, unreachableList),
+    stat(t("worst_grade"), grade, average, s.worst_grade === "F" ? "bad" : null),
+    required);
+}
+function renderFixFirst(items, more) {
+  if (!items.length) { $("fix_first").replaceChildren(el("p", { class: "nothing", text: t("fix_nothing") })); return; }
+  $("fix_first").replaceChildren(el("ol", { class: "fix" }, ...items.map((item) => el("li", {},
+    el("span", { class: "chip sev-" + item.severity, text: t("sev_" + item.severity) }),
+    el("div", {}, el("div", { class: "what", text: item.title }), el("div", { class: "where", text: item.target }))))),
+    ...(more ? [el("p", { class: "more", text: more })] : []));
+}
+function renderDownloads(id) {
+  const formats = (app.meta && app.meta.formats) || [];
+  $("downloads").replaceChildren(...formats.map((format) => {
+    const button = el("button", { type: "button", class: "dl" },
+      el("span", { class: "name", text: t("fmt_" + format.id) }), el("span", { class: "ext", text: format.extension }),
+      el("span", { class: "desc", text: format.description }));
+    button.addEventListener("click", () => download(id, format.id));
+    return button;
+  }));
+}
+async function download(id, format) {
+  const reply = await apiBlob(`/api/scan/${encodeURIComponent(id)}/report?format=${format}`);
+  if (!reply.ok) { showError($("result_error"), reply.message); return; }
+  showError($("result_error"), "");
+  const url = URL.createObjectURL(reply.blob);
+  const link = el("a", { href: url, download: reply.filename });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+async function loadView(id) {
+  const seq = ++app.viewSeq;
+  $("report_state").textContent = t("report_loading");
+  const reply = await apiBlob(`/api/scan/${encodeURIComponent(id)}/view`);
+  if (seq !== app.viewSeq) return;  // a newer request won
+  if (!reply.ok) { $("report_state").textContent = t("report_failed", { msg: reply.message }); return; }
+  if (app.frameUrl) URL.revokeObjectURL(app.frameUrl);
+  app.frameUrl = URL.createObjectURL(new Blob([reply.blob], { type: "text/html" }));
+  $("report").src = app.frameUrl;
+  $("report_state").textContent = "";
+}
+window.addEventListener("message", (event) => {
+  if (event.source !== $("report").contentWindow || !event.data) return;
+  const height = Number(event.data.reportHeight);
+  if (Number.isFinite(height) && height > 0) $("report").style.height = Math.min(MAX_FRAME, Math.ceil(height)) + "px";
+});
+async function showResult(id, focus, known) {
+  let status = known;
+  if (!status) {
+    const lang = app.lang;
+    const reply = await api("/api/scan/" + encodeURIComponent(id));
+    if (lang !== app.lang) return;  // a newer call, in the new language, shows it
+    if (!reply.ok) {
+      $("result").hidden = false; $("result_body").hidden = true;
+      showError($("result_error"), reply.message);
+      return;
+    }
+    status = reply.data;
+  }
+  app.current = id;
+  renderHistory();
+  $("result").hidden = false;
+  if (!status.summary) { $("result_body").hidden = true; showError($("result_error"), status.message || t("history_running")); return; }
+  $("result_body").hidden = false;
+  showError($("result_error"), "");
+  const s = status.summary;
+  const when = new Date(status.started_at).toLocaleString(app.lang);
+  $("result_meta").textContent = resultMeta(s, when);
+  renderCards(s);
+  renderActiveNotice(s, status);
+  // Only when something was scanned: with nothing scanned there is nothing to fix (rule 44).
+  $("fix_first_card").hidden = !s.reachable;
+  renderFixFirst(s.fix_first || [], s.fix_first_more);
+  renderDownloads(id);
+  loadView(id);
+  if (focus) { $("result_title").focus({ preventScroll: true }); $("result").scrollIntoView({ behavior: "smooth", block: "start" }); }
+}
+
+// -- the session history ------------------------------------------------------
+function renderHistory() {
+  $("history_panel").hidden = app.history.length < 2;
+  $("history").replaceChildren(...app.history.map((entry) => {
+    const s = entry.summary;
+    const badge = entry.status === "running" ? el("span", { class: "chip", text: t("history_running") })
+      : entry.status === "error" || !s ? el("span", { class: "chip bad", text: "!" })
+      : el("span", { class: gradeClass(s.worst_grade), text: shownGrade(s) });
+    const button = el("button", { type: "button", "aria-current": entry.id === app.current ? "true" : null },
+      el("span", { class: "when", text: entry.when.toLocaleTimeString(app.lang) }),
+      el("span", { class: "what", text: describeTargets(entry.targets) }), badge,
+      s && s.unreachable ? el("span", { class: "chip bad", text: s.unreachable + " " + t("unreachable_short") }) : null);
+    button.addEventListener("click", () => { if (entry.status !== "running") showResult(entry.id, true); });
+    return el("li", {}, button);
+  }));
+}
+
+applyLang();
+loadMeta();
 </script>
 </body>
 </html>

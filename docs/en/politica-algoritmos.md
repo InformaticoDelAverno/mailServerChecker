@@ -10,9 +10,8 @@ a mail service offers in its TLS**: the TLS version, the cipher suite, the
 key-exchange group, the signature scheme and the certificate. Almost all of it
 lives in
 [`mail_server_checker/data/algorithms.json`](../../mail_server_checker/data/algorithms.json),
-a byte-for-byte twin of the sibling repos' —a suite is a suite—, and it is the
-part that gets edited most and ages fastest. Changing the criterion is editing
-that file, not shipping a new release.
+and it is the part that gets edited most and ages fastest. Changing the criterion
+is editing that file, not shipping a new release.
 
 ---
 
@@ -106,10 +105,27 @@ Signatures are the same (`ed25519` recommended, `rsa_pkcs1_sha256` acceptable,
 `rsa_pkcs1_sha1` insecure). The identifiers are the standardized codes the tool
 observes on the wire —the same ones as
 [`tls/constants.py`](../../mail_server_checker/tls/constants.py)—, not invented
-names. A name the list does not mention falls into `unknown`, which does not
-penalize: that is why the post-quantum hybrids (`X25519MLKEM768`,
-`SecP256r1MLKEM768`) are in the groups list as `recommended`, so that offering
-them counts in favour rather than as something unknown.
+names. A name the list does not mention falls into `unknown`, which **weighs as
+weak** and raises the `<class>-unknown` finding: something unclassified is never
+assumed good. That is why the post-quantum hybrids (`X25519MLKEM768`,
+`SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) and FIPS 203's pure ML-KEM (`MLKEM768`,
+`MLKEM1024`) are in the groups list as `recommended`, so that offering them counts in
+favour; `MLKEM512`, FIPS 203 category 1 with no classical half, is `acceptable`. FIPS 204's
+ML-DSA signatures (`mldsa44`, `mldsa65`, `mldsa87`, the one CNSA 2.0 requires) are
+`recommended`, and a certificate with an ML-DSA key is recognised by its OID (RFC 9881),
+though the tool does not verify that signature: the trust of its chain stays "unverifiable",
+not "valid".
+
+Groups are measured in TLS 1.3 and, whenever the service offers TLS 1.2, from the curve and
+the signature of its ServerKeyExchange (one handshake per curve and one per signature). TLS
+1.2 is also offered the Brainpool curves of RFC 7027 (`brainpoolP256r1`, `brainpoolP384r1`,
+`brainpoolP512r1`, acceptable: sound, but TLS 1.2 only), and a server with no curve gives its
+signatures over DHE. DSA signatures (`dsa_sha1` … `dsa_sha512`, TLS 1.2 only) are insecure:
+FIPS 186-5 no longer approves DSA for signing. The
+prime of a DHE suite, which the server picks and which has no name, comes out as
+`DHE-<bits>` and is judged by its size, like the RFC 7919 groups: 1024 bits or fewer,
+insecure (Logjam); under 2048, weak (NIST SP 800-131A Rev. 2 disallows it); 2048,
+acceptable; 3072 or more, recommended.
 
 ---
 
@@ -254,6 +270,21 @@ caps, and how they combine with the average, are in
 mail-server-checker --config my-policy.json --show-policy
 mail-server-checker --config my-policy.json mx.example.test -p 25
 ```
+
+5. **If you edit the bundled policy, see which verdicts it moves.** A single
+   category change flips dozens of verdicts, and the suite does not notice on its
+   own: the **policy corpus** gate exists for exactly that. It reanalyses
+   (`--reanalyse`, offline) a handful of stored reports and compares grade,
+   verdict and findings against what was recorded, naming **what moved and in
+   which case**:
+
+```bash
+python3 tools/policy_corpus.py            # check
+python3 tools/policy_corpus.py --update   # re-record, if that is the change you meant
+```
+
+   The detail is in [development](desarrollo.md) and in the corpus README
+   (`tests/policy-corpus/README.md`, in the repository).
 
 ---
 

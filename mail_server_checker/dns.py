@@ -21,11 +21,13 @@ import hashlib
 import os
 import socket
 import struct
+import threading
 import time
 from typing import Iterator, List, Optional, Sequence, Tuple
 
-from . import dnssec, resolver
+from . import budget, dnssec, resolver
 from .models import CaaInfo, CaaRecord, DaneInfo, MxRecord, TlsaRecord, is_ip_literal
+from .names import encode_labels
 from .pki.certificates import CertificateError, spki_der, verify_chain_signatures
 from .tls.probe import DEFAULT_TIMEOUT
 
@@ -63,43 +65,41 @@ def _nameserver() -> Optional[str]:
 
 
 #: A caller-supplied override for the resolver every recursive query uses, or None to fall
-#: back to the system resolver. Process-global on purpose: it is the one place the whole DNS
-#: layer (every ``query_*`` and the DNSSEC fallback) funnels through, so ``--dns-server`` need
-#: not be threaded through the scores of call sites the mail-security controls spread across.
-#: The scanner sets it for the duration of one scan and clears it afterwards.
-_CONFIGURED_SERVERS: Optional[List[str]] = None
+#: back to the system resolver. It is the one place the whole DNS layer (every ``query_*``
+#: and the DNSSEC fallback) funnels through, so ``--dns-server`` need not be threaded through
+#: the scores of call sites the mail-security controls spread across. It is held PER THREAD:
+#: the web front end runs several scans at once, each with its own servers (or none), and a
+#: process-wide value let one scan's override -- or its clearing it at the end -- leak into
+#: another scan running beside it. The scanner sets it on the thread that runs the scan and
+#: on each worker of its pool, and clears it afterwards.
+_OVERRIDE = threading.local()
 
 
 def configure_resolvers(servers: Optional[Sequence[str]]) -> None:
-    """Set the resolver override every recursive DNS query uses; ``None`` (or empty) restores
-    the system resolver. See ``_CONFIGURED_SERVERS``."""
-    global _CONFIGURED_SERVERS
-    _CONFIGURED_SERVERS = list(servers) if servers else None
+    """Set, for the calling thread, the resolver override every recursive DNS query uses;
+    ``None`` (or empty) restores the system resolver. See ``_OVERRIDE``."""
+    _OVERRIDE.servers = list(servers) if servers else None
+
+
+def configured_resolvers() -> Optional[List[str]]:
+    """The calling thread's resolver override, or None when the system resolver is in use."""
+    servers: Optional[List[str]] = getattr(_OVERRIDE, "servers", None)
+    return servers
 
 
 def _resolvers() -> List[str]:
     """The resolvers to query, in order: the configured override, else the system resolver."""
-    if _CONFIGURED_SERVERS is not None:
-        return _CONFIGURED_SERVERS
+    configured = configured_resolvers()
+    if configured is not None:
+        return configured
     server = _nameserver()
     return [server] if server is not None else []
 
 
-def _primary_resolver() -> Optional[str]:
-    """The first resolver to try, or None when none is configured (for the DNSSEC fallback)."""
-    resolvers = _resolvers()
-    return resolvers[0] if resolvers else None
-
-
 def _encode_name(name: str) -> bytes:
-    """A DNS name as length-prefixed labels ending in a zero byte."""
-    encoded = bytearray()
-    for label in name.rstrip(".").split("."):
-        octets = label.encode("ascii")
-        encoded.append(len(octets))
-        encoded += octets
-    encoded.append(0)
-    return bytes(encoded)
+    """A DNS name as length-prefixed labels ending in a zero byte (``ValueError`` when the name
+    is not one the wire can carry: see :func:`names.encode_labels`)."""
+    return encode_labels(name)
 
 
 def build_query(name: str, query_id: bytes, record_type: int = _TYPE_MX) -> bytes:
@@ -121,26 +121,43 @@ def _skip_name(data: bytes, offset: int) -> int:
         offset += length
 
 
+class DnsNameError(ValueError):
+    """A name in a DNS answer that is not a name: a pointer loop, a label type RFC 1035 does
+    not define, or more than 255 octets. Every ``query_*`` reads it as a malformed response."""
+
+
+#: RFC 1035 2.3.4: a name is at most 255 octets on the wire (lengths and labels).
+_MAX_WIRE_NAME = 255
+
+
 def _read_name(response: bytes, offset: int) -> str:
     """A dotted name at ``offset``, following compression pointers (RFC 1035 4.1.4).
 
     Unlike :func:`_skip_name`, this reads the labels, and unlike the uncompressed
     decoder it follows the 0xC0 pointers back into the message -- which MX and
-    CNAME RDATA use for the target name. A bounded iteration count defends against
-    a pointer loop in a hostile answer.
+    CNAME RDATA use for the target name. A pointer must point BACKWARDS (to a name
+    already in the message), so a loop is impossible; a label type other than a
+    length (0x40 and 0x80 are reserved) or a name past 255 octets raises
+    :class:`DnsNameError` -- a malformed answer is never read as a name, least of all as
+    the empty name of a null MX.
     """
     labels: List[str] = []
-    guard = 0
+    wire_length = 1  # the root label that ends every name
     while True:
-        guard += 1
-        if guard > 128:  # a malformed answer must not spin forever
-            break
         length = response[offset]
         if length == 0:
             break
         if length & 0xC0 == 0xC0:  # compression pointer: jump and keep reading
-            offset = ((length & 0x3F) << 8) | response[offset + 1]
+            pointer = ((length & 0x3F) << 8) | response[offset + 1]
+            if pointer >= offset:
+                raise DnsNameError("compression pointer that does not point backwards")
+            offset = pointer
             continue
+        if length & 0xC0:
+            raise DnsNameError(f"label type 0x{length & 0xC0:02x} is not defined")
+        wire_length += 1 + length
+        if wire_length > _MAX_WIRE_NAME:
+            raise DnsNameError("name longer than 255 octets")
         labels.append(response[offset + 1 : offset + 1 + length].decode("latin1"))
         offset += 1 + length
     return ".".join(labels)
@@ -326,7 +343,7 @@ def ds_digest_types(
     assert response is not None
     try:
         return parse_ds_digest_types(response), None
-    except (IndexError, struct.error):
+    except (IndexError, struct.error, ValueError):
         return [], "malformed DNS response"
 
 
@@ -341,34 +358,51 @@ def _recv_exact(sock: socket.socket, count: int) -> bytes:
     return buffer
 
 
+def _answers_query(response: bytes, query: bytes) -> bool:
+    """Whether ``response`` answers ``query`` -- what :func:`build_query` writes, the header and
+    one question (see :func:`resolver.answers_query`)."""
+    return resolver.answers_query(response, query, len(query) - 12)
+
+
 def _send_query_tcp(
     server: str, query: bytes, timeout: float
 ) -> Tuple[Optional[bytes], Optional[str]]:
     """Re-send a query over TCP (a 2-byte length prefix each way) for the full, untruncated
     answer (RFC 1035 4.2.2)."""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.settimeout(timeout)
     try:
-        sock.connect((server, 53))
+        sock = budget.stream(server, 53, timeout, filtered=False)
+    except OSError as exc:
+        return None, f"DNS query failed: {exc}"
+    try:
+        sock.settimeout(timeout)
         sock.sendall(struct.pack(">H", len(query)) + query)
         length = struct.unpack(">H", _recv_exact(sock, 2))[0]
-        return _recv_exact(sock, length), None
+        response = _recv_exact(sock, length)
     except OSError as exc:
         return None, f"DNS query failed: {exc}"
     finally:
         sock.close()
+    if not _answers_query(response, query):
+        return None, "DNS answer does not match the query"
+    return response, None
 
 
 def _query_one(
     server: str, query: bytes, timeout: float
 ) -> Tuple[Optional[bytes], Optional[str]]:
-    """Send one query to one resolver over UDP (retrying over TCP if the answer is truncated)."""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.settimeout(timeout)
+    """Send one query to one resolver over UDP (retrying over TCP if the answer is truncated).
+
+    A datagram that is not the answer to this query (:func:`_answers_query`) is dropped and the
+    wait goes on, until ``timeout`` from the send: the forger has to win the race against the
+    real answer AND guess the ID, instead of only reaching the port first."""
     try:
-        sock.connect((server, 53))
+        sock = budget.datagram(server, 53, filtered=False)
+    except OSError as exc:
+        return None, f"DNS query failed: {exc}"
+    try:
+        wait = budget.clamp(timeout)
         sock.send(query)
-        response = sock.recv(2048)
+        response = resolver.receive_answer(sock, query, len(query) - 12, wait, 2048)
     except OSError as exc:
         return None, f"DNS query failed: {exc}"
     finally:
@@ -377,7 +411,7 @@ def _query_one(
     # set a resolver caps at 512 bytes without EDNS -- is parsed in full rather than short. Parsing
     # a truncated DNSKEY set would raise and make uses_weak_dnssec_algorithm fail *open* (report a
     # weak-algorithm zone as fine); the full answer is needed to judge it.
-    if len(response) >= 3 and response[2] & 0x02:
+    if response[2] & 0x02:
         return _send_query_tcp(server, query, timeout)
     return response, None
 
@@ -390,10 +424,19 @@ def _send_query(
     servers = _resolvers()
     if not servers:
         return None, "no DNS resolver configured"
-    query = build_query(name, os.urandom(2), record_type)
+    try:
+        query = build_query(name, os.urandom(2), record_type)
+    except ValueError as exc:  # a name from a hostile answer the wire cannot carry
+        return None, str(exc)
     error: Optional[str] = None
     for server in servers:
         response, error = _query_one(server, query, timeout)
+        rcode = response[3] & 0x0F if response is not None and len(response) >= 4 else 0
+        if rcode not in (0, 3):
+            # SERVFAIL, REFUSED, NOTIMP...: the server could not say what the zone holds. Only
+            # NOERROR and NXDOMAIN are an answer; anything else is an error, never "no such
+            # record" (RFC 7208 4.4: a temperror, not none; RFC 5321 5.1: no implicit MX).
+            response, error = None, f"DNS query failed: the server answered rcode {rcode}"
         if response is not None:
             return response, None
     return None, error
@@ -409,7 +452,7 @@ def query_mx(
     assert response is not None
     try:
         return parse_mx(response), None
-    except (IndexError, struct.error, UnicodeDecodeError):
+    except (IndexError, struct.error, ValueError):
         return [], "malformed DNS response"
 
 
@@ -423,7 +466,7 @@ def query_txt(
     assert response is not None
     try:
         return parse_txt(response), None
-    except (IndexError, struct.error):
+    except (IndexError, struct.error, ValueError):
         return [], "malformed DNS response"
 
 
@@ -437,7 +480,7 @@ def query_tlsa(
     assert response is not None
     try:
         return parse_tlsa(response), None
-    except (IndexError, struct.error):
+    except (IndexError, struct.error, ValueError):
         return [], "malformed DNS response"
 
 
@@ -451,7 +494,7 @@ def query_caa(
     assert response is not None
     try:
         return parse_caa(response), None
-    except (IndexError, struct.error, UnicodeDecodeError):
+    except (IndexError, struct.error, ValueError):
         return [], "malformed DNS response"
 
 
@@ -465,21 +508,23 @@ def query_srv(
     assert response is not None
     try:
         return parse_srv(response), None
-    except (IndexError, struct.error, UnicodeDecodeError):
+    except (IndexError, struct.error, ValueError):
         return [], "malformed DNS response"
 
 
 def query_srv_records(
     name: str, timeout: float = DEFAULT_TIMEOUT
 ) -> Tuple[List[Tuple[str, int]], Optional[str]]:
-    """The SRV ``(target, port)`` pairs for ``name`` from the system resolver, or an error."""
+    """The SRV ``(target, port)`` pairs for ``name`` from the configured resolver, or an
+    error. A server failure (SERVFAIL, REFUSED...) is an error, not "no service": only
+    NOERROR and NXDOMAIN say what the zone holds (:func:`_send_query`, for every query)."""
     response, error = _send_query(name, _TYPE_SRV, timeout)
     if error is not None:
         return [], error
     assert response is not None
     try:
         return parse_srv_records(response), None
-    except (IndexError, struct.error, UnicodeDecodeError):
+    except (IndexError, struct.error, ValueError):
         return [], "malformed DNS response"
 
 
@@ -510,20 +555,21 @@ def parse_dnskeys(response: bytes) -> List[Tuple[int, int]]:
     return keys
 
 
-def uses_weak_dnssec_algorithm(domain: str, timeout: float = DEFAULT_TIMEOUT) -> bool:
+def uses_weak_dnssec_algorithm(domain: str, timeout: float = DEFAULT_TIMEOUT) -> Optional[bool]:
     """Whether the domain's DNSKEY set signs with weak crypto (RFC 8624).
 
     Weak means either a deprecated algorithm (RSASHA1/RSAMD5/DSA -- SHA-1/MD5/DSA-based) or an
     RSA key shorter than 2048 bits (even under a modern hash). Either undermines the DANE and
-    DNSSEC guarantees the rest of the tool relies on. False when the zone is unsigned,
-    unreachable, or signs only with modern algorithms and adequate keys.
+    DNSSEC guarantees the rest of the tool relies on. False when the zone is unsigned or signs
+    only with modern algorithms and adequate keys; ``None`` when the DNSKEY lookup got no answer
+    (not "modern", R4 sweep).
     """
     response, error = _send_query(domain, _TYPE_DNSKEY, timeout)
     if error is not None or response is None:
-        return False
+        return None
     try:
         keys = parse_dnskeys(response)
-    except (IndexError, struct.error):
+    except (IndexError, struct.error, ValueError):
         return False
     for algorithm, bits in keys:
         if algorithm in _WEAK_DNSSEC_ALGORITHMS:
@@ -543,23 +589,24 @@ def query_a(
     assert response is not None
     try:
         return parse_a(response), None
-    except (IndexError, struct.error):
+    except (IndexError, struct.error, ValueError):
         return [], "malformed DNS response"
 
 
-def is_cname_alias(name: str, timeout: float = DEFAULT_TIMEOUT) -> bool:
+def is_cname_alias(name: str, timeout: float = DEFAULT_TIMEOUT) -> Optional[bool]:
     """Whether ``name`` is a CNAME alias -- an A query for it comes back through a CNAME.
 
     RFC 2181 10.3 forbids an MX record's value from being an alias; a sending MTA that
-    resolves the exchanger's address sees the CNAME here. Any lookup error is read as "not
-    an alias" (fail open: this is advisory hygiene, not a security gate)."""
+    resolves the exchanger's address sees the CNAME here. ``None`` when the lookup got no
+    answer: not "not an alias", but not checked (said by the caller). A malformed answer is
+    read as not an alias."""
     response, error = _send_query(name, _TYPE_A, timeout)
     if error is not None:
-        return False
+        return None
     assert response is not None
     try:
         return parse_cname(response) is not None
-    except (IndexError, struct.error):
+    except (IndexError, struct.error, ValueError):
         return False
 
 
@@ -573,8 +620,30 @@ def query_aaaa(
     assert response is not None
     try:
         return parse_aaaa(response), None
-    except (IndexError, struct.error):
+    except (IndexError, struct.error, ValueError):
         return [], "malformed DNS response"
+
+
+def lookup_addresses(
+    name: str, timeout: float
+) -> Optional[Tuple[List[str], Optional[str]]]:
+    """The addresses the network layer connects to for ``name`` when ``--dns-server`` is
+    given (see :func:`budget.set_name_lookup`): its A then its AAAA records from those
+    servers, so the scan reaches the address this report describes and the name never goes
+    to the system resolver. ``None`` without ``--dns-server`` (the system resolver is asked)."""
+    if configured_resolvers() is None:
+        return None
+    addresses: List[str] = []
+    errors: List[str] = []
+    for query in (query_a, query_aaaa):
+        found, error = query(name, timeout)
+        addresses += [address for address in found if address not in addresses]
+        if error is not None:
+            errors.append(error)
+    return addresses, (errors[0] if errors and not addresses else None)
+
+
+budget.set_name_lookup(lookup_addresses)
 
 
 def query_ptr(
@@ -590,18 +659,25 @@ def query_ptr(
     assert response is not None
     try:
         return parse_ptr(response), None
-    except (IndexError, struct.error, UnicodeDecodeError):
+    except (IndexError, struct.error, ValueError):
         return [], "malformed DNS response"
 
 
 def _authenticated_fetch(timeout: float) -> resolver.Fetch:
-    """A DNSSEC-record fetcher that depends on no third party: resolve iteratively from the
-    authoritative servers, falling back to the system resolver only. Transport only -- every
-    signature is verified here, against the IANA root key."""
+    """The transport of the DNSSEC records. Every signature is verified here, against the IANA
+    root key, so the transport is only that; what it decides is WHO is asked.
+
+    With ``--dns-server`` those servers are the transport, as for every other query: the
+    names of the domain under audit (an internal zone, a ``.test`` lab) never go to the root
+    servers or to the authoritative servers they delegate to. Without it the delegation is
+    walked from the root (:mod:`resolver`), so a recursive resolver need not be trusted to
+    carry the records, with the system resolver as the fallback."""
+    configured = configured_resolvers()
+    if configured is not None:
+        return dnssec.live_fetch(timeout, configured)
+    system = _resolvers()
     return resolver.fetch_with_fallback(
-        resolver.iterative_fetch(timeout),
-        dnssec.live_fetch(timeout, _primary_resolver(), include_public=False),
-    )
+        resolver.iterative_fetch(timeout), dnssec.live_fetch(timeout, system))
 
 
 # TLSA certificate-usage fields (RFC 6698 2.1.1): where the association is anchored.
@@ -711,7 +787,11 @@ def check_dane(
     fetch = _authenticated_fetch(timeout)
     now = int(time.time())
     if records:
-        dnssec_validated: Optional[bool] = dnssec.validate_tlsa(host, port, now, fetch)
+        status = dnssec.validation_status(f"_{port}._tcp.{host}", _TYPE_TLSA, now, fetch)
+        # Validated or not, when it could be told; None when the chain could not be built
+        # or uses an algorithm this validator lacks -- "not validated" would be a claim.
+        dnssec_validated: Optional[bool] = (
+            True if status == dnssec.SECURE else False if status == dnssec.BOGUS else None)
     else:
         # No TLSA seen: prove it is *authentically* absent (DNSSEC denial), so "no DANE" is
         # a verified fact, not a stripped or missed lookup. Unproven absence stays None.
@@ -720,25 +800,38 @@ def check_dane(
         records=records,
         matches=_matches_tlsa(records, chain_ders, pkix_valid),
         dnssec_validated=dnssec_validated,
+        matched_usages=sorted({
+            record.usage for record in records
+            if _record_matches(record, chain_ders, pkix_valid) is True}),
     )
 
 
-def has_authenticated_tlsa(host: str, port: int, timeout: float = DEFAULT_TIMEOUT) -> bool:
-    """Whether a DNSSEC-authenticated TLSA record exists at ``_<port>._tcp.<host>``.
+def tlsa_pin(host: str, port: int, timeout: float = DEFAULT_TIMEOUT) -> Optional[bool]:
+    """Whether a DNSSEC-authenticated TLSA record exists at ``_<port>._tcp.<host>``: ``True``
+    it does, ``False`` it does not (no record, or one that does not validate), ``None`` when
+    that could not be established (the lookup failed, or the chain could not be built or uses
+    algorithms this validator lacks).
 
-    Used to spot a DANE downgrade: a service that should offer TLS -- RFC 7672 makes it
-    mandatory once a TLSA record is published -- but presented none. Unlike :func:`check_dane`
-    it runs no denial-of-existence proof (absence just means nothing to report), so it is cheap
-    to call on an endpoint that never reached TLS. Only an authenticated record counts: an
-    unsigned one could be forged, so it grants no DANE guarantee to violate.
+    Used on an endpoint that never reached TLS: to spot a DANE downgrade -- a service that
+    should offer TLS (RFC 7672 makes it mandatory once a TLSA record is published) but
+    presented none -- and to know, without connecting, whether DANE protects an exchanger the
+    scan could not reach. Unlike :func:`check_dane` it runs no denial-of-existence proof, so it
+    is cheap. Only an authenticated record counts: an unsigned one could be forged, so it
+    grants no DANE guarantee to violate.
     """
     if is_ip_literal(host):
         return False  # TLSA is keyed by domain name
     records, error = query_tlsa(f"_{port}._tcp.{host}", timeout)
-    if error is not None or not records:
+    if error is not None:
+        return None
+    if not records:
         return False
     fetch = _authenticated_fetch(timeout)
-    return dnssec.validate_tlsa(host, port, int(time.time()), fetch) is True
+    status = dnssec.validation_status(
+        f"_{port}._tcp.{host}", dnssec.TYPE_TLSA, int(time.time()), fetch)
+    if status == dnssec.SECURE:
+        return True
+    return False if status == dnssec.BOGUS else None
 
 
 def check_caa(host: str, timeout: float = DEFAULT_TIMEOUT) -> Optional[CaaInfo]:
@@ -751,27 +844,30 @@ def check_caa(host: str, timeout: float = DEFAULT_TIMEOUT) -> Optional[CaaInfo]:
     """
     if is_ip_literal(host):
         return None  # CAA is keyed by domain name; an address literal has none
-    records, error = query_caa(host, timeout)
-    if error is not None:
-        return CaaInfo(error=error)
-    dnssec_validated = None
-    if records:
-        dnssec_validated = dnssec.validate_records(
-            host, _TYPE_CAA, int(time.time()), _authenticated_fetch(timeout)
-        )
-    return CaaInfo(records=records, dnssec_validated=dnssec_validated)
+    # RFC 8659 3: the relevant RRset is the one at the host or, failing that, at the closest
+    # ancestor that publishes one -- the CAA of example.com governs mx.example.com. The walk
+    # stops before the top-level label (no public suffix list: a TLD publishes no CAA).
+    labels = host.rstrip(".").split(".")
+    for start in range(max(1, len(labels) - 1)):
+        owner = ".".join(labels[start:])
+        records, error = query_caa(owner, timeout)
+        if error is not None:
+            return CaaInfo(error=error)
+        if records:
+            status = dnssec.validation_status(
+                owner, _TYPE_CAA, int(time.time()), _authenticated_fetch(timeout))
+            validated: Optional[bool] = (
+                True if status == dnssec.SECURE else False if status == dnssec.BOGUS else None)
+            return CaaInfo(records=records, dnssec_validated=validated, owner=owner)
+    return CaaInfo()
 
 
-def check_domain_dnssec(domain: str, timeout: float = DEFAULT_TIMEOUT) -> bool:
-    """Whether the domain's zone is DNSSEC-signed, proved by authenticating its MX RRset to
-    the IANA root key.
-
-    A ``False`` means the records this tool reads from the domain -- SPF, DKIM, DMARC,
-    MTA-STS and the TLSA pins DANE rests on -- are not protected by DNSSEC, so an on-path
-    attacker can forge them, and DANE-for-SMTP cannot be used at all. Fails closed: any gap
-    in the chain returns ``False``, so ``True`` means genuinely signed.
-    """
+def domain_dnssec_status(domain: str, timeout: float = DEFAULT_TIMEOUT) -> str:
+    """How the domain's MX RRset validates to the root key (:func:`dnssec.validation_status`):
+    secure, bogus, indeterminate or unsupported. An address literal has no zone (bogus)."""
     if is_ip_literal(domain):
-        return False  # an address literal has no zone
-    return dnssec.validate_records(
+        return dnssec.BOGUS
+    return dnssec.validation_status(
         domain, _TYPE_MX, int(time.time()), _authenticated_fetch(timeout))
+
+

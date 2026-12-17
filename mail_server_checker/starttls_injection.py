@@ -17,9 +17,10 @@ import socket
 from dataclasses import dataclass
 from typing import Callable, Optional, Tuple
 
-from .starttls import DEFAULT_TIMEOUT, StartTlsError, read_line
-from .tls.probe import Connect
-from .tls.tls12 import exchange_over_tls12
+from . import budget
+from .starttls import DEFAULT_TIMEOUT, StartTlsError, read_line, too_many_lines
+from .tls.probe import CLIENT_CERTIFICATE_REQUIRED, Connect
+from .tls.tls12 import DEFAULT_OFFER, Offer, exchange_over_tls12
 from .tls.tls13 import exchange_over_tls13
 
 CRLF = b"\r\n"
@@ -36,12 +37,17 @@ class InjectionResult:
     protocol: str
     vulnerable: bool = False
     detail: Optional[str] = None
+    tested: bool = True
+    """False when no TLS handshake completed: nothing was asked, which is never "not
+    vulnerable" (R5-01)."""
 
 
 def _read_final(sock: socket.socket, buffer: bytearray) -> None:
     """Read a reply, following ``NNN-`` continuation lines to the final ``NNN `` line."""
+    count = 1
     while read_line(sock, buffer)[3:4] == b"-":
-        pass
+        count += 1
+        too_many_lines(count)
 
 
 def _greet_and_inject(sock: socket.socket, protocol: str, timeout: float) -> None:
@@ -63,7 +69,10 @@ def _greet_and_inject(sock: socket.socket, protocol: str, timeout: float) -> Non
         read_line(sock, buffer)  # * OK greeting
         sock.sendall(b"a STARTTLS" + CRLF + b"b NOOP" + CRLF)
         line = read_line(sock, buffer)
+        count = 1
         while line[:1] == b"*":  # skip any untagged status lines before the tagged reply
+            count += 1
+            too_many_lines(count)
             line = read_line(sock, buffer)
         if line[:4] != b"a OK":
             raise StartTlsError(f"STARTTLS refused: {line.decode('latin1')}")
@@ -99,24 +108,31 @@ def _has_data(response: bytes) -> bool:
 def check_starttls_injection(
     host: str, port: int, protocol: str,
     timeout: float = DEFAULT_TIMEOUT, opener: Optional[Connect] = None,
+    offer: Offer = DEFAULT_OFFER,
 ) -> InjectionResult:
     """Probe one STARTTLS endpoint for command injection across the STARTTLS boundary.
 
     Completes the handshake over a connection where a benign ``NOOP`` was injected before
     it, then reads without sending a command of its own: any application data the server
     volunteers is its answer to the injected command, so it did not discard the pre-TLS
-    buffer -- vulnerable. Tries TLS 1.3 then 1.2; a completed handshake gives a verdict
-    either way, and if neither completes the result is inconclusive (reported not vulnerable).
+    buffer -- vulnerable. Tries TLS 1.3, then TLS 1.0-1.2 with ``offer`` (what the server
+    accepts); a completed handshake gives a verdict either way, and if neither completes the
+    probe is not tested -- said, never "not vulnerable" (R5-01).
     """
-    connector = _injecting_connector(opener or socket.create_connection, protocol)
-    for exchange in (exchange_over_tls13, exchange_over_tls12):  # type: _Exchange
+    connector = _injecting_connector(opener or budget.connect, protocol)
+    attempts: Tuple[Tuple[_Exchange, dict], ...] = (
+        (exchange_over_tls13, {}), (exchange_over_tls12, {"offer": offer}))
+    required = False
+    for exchange, extra in attempts:
         _alpn, response, error = exchange(
-            host, port, b"", host, timeout, [], _has_data, connect=connector)
+            host, port, b"", host, timeout, [], _has_data, connect=connector, **extra)
+        required = required or error == CLIENT_CERTIFICATE_REQUIRED
         if error is None:
             if response:
                 return InjectionResult(protocol, vulnerable=True,
                     detail="the server executed a command injected before the TLS handshake, "
                            "inside the TLS session")
             return InjectionResult(protocol, vulnerable=False)
-    return InjectionResult(protocol, vulnerable=False,
-        detail="could not complete a TLS handshake to test STARTTLS injection")
+    return InjectionResult(protocol, vulnerable=False, tested=False, detail=(
+        CLIENT_CERTIFICATE_REQUIRED if required
+        else "could not complete a TLS handshake to test STARTTLS injection"))

@@ -1,4 +1,4 @@
-# `data/profiles/cnsa-1.0/` — CNSA 1.0 (transitional suite)
+# `data/profiles/cnsa-1.0/` — CNSA 1.0
 
 **NSA**. The classical NSA suite for national security systems: AES-256, ECDH/ECDSA over P-384, SHA-384, RSA/DH of at least 3072 bits.
 

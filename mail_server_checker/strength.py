@@ -40,6 +40,30 @@ def _certificate_bits(leaf: CertificateInfo, asymmetric: Dict[str, Any]) -> Opti
     return strength
 
 
+def _chain_bits(result: EndpointResult, config: Dict[str, Any]) -> Optional[int]:
+    """The weakest certificate link the service would use: the key and the signature hash of
+    each leaf and intermediate of the graded chain AND of the chains it serves to clients of
+    another key family -- whoever breaks any of them impersonates the server to some client,
+    as the grade already says. A root's own key and signature are a trust-anchor matter, as
+    in the grade. A chain the tool could not read is no strength at all (0)."""
+    chains = [result.certificate, *result.other_certificate_chains]
+    if result.certificate is not None and result.certificate.leaf is None and (
+            result.certificate.error or "").startswith("cannot parse certificate"):
+        return 0
+    bits: List[int] = []
+    for chain in chains:
+        if chain is None:
+            continue
+        for position, cert in enumerate(chain.certificates):
+            if position and cert.is_self_signed:
+                continue
+            key = _certificate_bits(cert, config.get("asymmetric", {}))
+            signed = None if cert.is_self_signed else _keyword_bits(
+                cert.signature_algorithm.lower(), config.get("hash", []))
+            bits += [value for value in (key, signed) if value is not None]
+    return min(bits) if bits else None
+
+
 def _level(effective: int, levels: List[Dict[str, Any]]) -> Dict[str, Any]:
     """The highest level whose ``min_bits`` the effective strength reaches."""
     chosen: Dict[str, Any] = {}
@@ -74,16 +98,14 @@ def compute_security_strength(result: EndpointResult, config: Dict[str, Any]) ->
     if known_signature:
         per_class["signature"] = min(known_signature)
 
-    if result.certificate is not None and result.certificate.leaf is not None:
-        certificate_bits = _certificate_bits(
-            result.certificate.leaf, config.get("asymmetric", {})
-        )
-        if certificate_bits is not None:
-            per_class["certificate"] = certificate_bits
+    certificate_bits = _chain_bits(result, config)
+    if certificate_bits is not None:
+        per_class["certificate"] = certificate_bits
 
     values = [bits for bits in per_class.values() if bits is not None]
     if not values:
-        return SecurityStrength(reference=reference)
+        return SecurityStrength(reference=reference,
+                                level_label=str(config.get("unknown_label", "Unknown")).lower())
 
     effective = min(values)
     limiting = [name for name, bits in per_class.items() if bits == effective]
@@ -91,7 +113,7 @@ def compute_security_strength(result: EndpointResult, config: Dict[str, Any]) ->
     return SecurityStrength(
         effective_bits=effective,
         level_id=str(level.get("id", "unknown")),
-        level_label=str(level.get("label", "Unknown")),
+        level_label=str(level.get("label", config.get("unknown_label", "Unknown"))).lower(),
         level_description=str(level.get("description", "")),
         per_class=per_class,
         limiting=limiting,

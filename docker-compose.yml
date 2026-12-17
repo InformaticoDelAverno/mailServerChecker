@@ -26,14 +26,26 @@ services:
     environment:
       # Empty = open. Give it a value to require X-Auth-Token across the API.
       MAIL_SERVER_CHECKER_WEB_TOKEN: "${MAIL_SERVER_CHECKER_WEB_TOKEN:-}"
-      # 1 = refuse internal targets (private/loopback/link-local/reserved).
+      # 1 = refuse every internal host the scan would contact (the targets, their
+      # MX and SRV hosts, mta-sts.<domain>, OCSP/CRL/AIA URLs...): private,
+      # loopback, link-local or reserved addresses.
       MAIL_SERVER_CHECKER_WEB_BLOCK_PRIVATE: "${MAIL_SERVER_CHECKER_WEB_BLOCK_PRIVATE:-}"
       # Optional: a PEM bundle of roots to validate chains against. Mount it below
       # and point this at the in-container path (else the system store is used).
       MAIL_SERVER_CHECKER_WEB_CA_BUNDLE: "${MAIL_SERVER_CHECKER_WEB_CA_BUNDLE:-}"
-    # Your own trust bundle or detection plugins enter by volumes, like the CLI.
-    # Uncomment and add MAIL_SERVER_CHECKER_WEB_PLUGIN_DIR above as needed:
+      # 1 = do not evaluate certificate trust at all (the CLI's --no-trust).
+      MAIL_SERVER_CHECKER_WEB_NO_TRUST: "${MAIL_SERVER_CHECKER_WEB_NO_TRUST:-}"
+      # 1 = the form may ask for the active probes (--active): crafted traffic that
+      # can disrupt a fragile server. Off by default.
+      MAIL_SERVER_CHECKER_WEB_ALLOW_ACTIVE: "${MAIL_SERVER_CHECKER_WEB_ALLOW_ACTIVE:-}"
+      # Detection plugins (colon-separated directories, as --plugin-dir) and your own
+      # policy file (as --config), both at in-container paths mounted below.
+      MAIL_SERVER_CHECKER_WEB_PLUGIN_DIR: "${MAIL_SERVER_CHECKER_WEB_PLUGIN_DIR:-}"
+      MAIL_SERVER_CHECKER_CONFIG: "${MAIL_SERVER_CHECKER_CONFIG:-}"
+    # Your own trust bundle, detection plugins or policy enter by volumes, like the
+    # CLI. Uncomment as needed:
     # volumes:
     #   - ./roots.pem:/roots.pem:ro
     #   - ./my-plugins:/plugins:ro
+    #   - ./policy.json:/policy.json:ro
     restart: unless-stopped

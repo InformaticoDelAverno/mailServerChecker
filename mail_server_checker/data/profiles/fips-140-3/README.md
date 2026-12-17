@@ -1,4 +1,4 @@
-# `data/profiles/fips-140-3/` — FIPS 140-3 approved algorithms
+# `data/profiles/fips-140-3/` — FIPS 140-3
 
 **NIST**. Only FIPS-approved security functions. AES in any approved mode; NIST curves and RFC 7919 safe-prime groups; RSA/ECDSA/EdDSA signatures. Notably excludes ChaCha20-Poly1305, which has no NIST approval.
 

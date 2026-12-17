@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "metadata": {
-    "name": "mailServerChecker default policy",
+    "name": "mailServerChecker",
     "version": "0.1.0",
     "description": "The editable policy: how each TLS version, cipher suite, key-exchange group and signature algorithm is classified, and how those classifications become a score and a grade. Change the criterion by editing this file, not the code.",
     "references": [
@@ -42,7 +42,9 @@
       "no_tls12_or_higher": "F",
       "weak_protocol_supported": "C",
       "certificate_invalid": "F",
-      "self_signed": "C"
+      "self_signed": "C",
+      "any_critical_vulnerability": "F",
+      "any_high_vulnerability": "C"
     }
   },
   "protocols": [
@@ -79,6 +81,16 @@
     {"name": "ffdhe2048", "category": "acceptable"},
     {"name": "secp224r1", "category": "weak"},
     {"name": "secp192r1", "category": "insecure"},
+    {"name": "brainpoolP256r1", "category": "acceptable", "note": "Brainpool curve (RFC 7027): sound, but TLS 1.2 only and outside what most clients offer."},
+    {"name": "brainpoolP384r1", "category": "acceptable", "note": "Brainpool curve (RFC 7027): sound, but TLS 1.2 only and outside what most clients offer."},
+    {"name": "brainpoolP512r1", "category": "acceptable", "note": "Brainpool curve (RFC 7027): sound, but TLS 1.2 only and outside what most clients offer."},
+    {"name": "brainpoolP256r1tls13", "category": "acceptable", "note": "Brainpool curve for TLS 1.3 (RFC 8734): sound, but outside what most clients offer."},
+    {"name": "brainpoolP384r1tls13", "category": "acceptable", "note": "Brainpool curve for TLS 1.3 (RFC 8734): sound, but outside what most clients offer."},
+    {"name": "brainpoolP512r1tls13", "category": "acceptable", "note": "Brainpool curve for TLS 1.3 (RFC 8734): sound, but outside what most clients offer."},
+    {"name": "MLKEM1024", "category": "recommended"},
+    {"name": "MLKEM768", "category": "recommended"},
+    {"name": "MLKEM512", "category": "acceptable"},
+    {"name": "SecP384r1MLKEM1024", "category": "recommended"},
     {"name": "X25519MLKEM768", "category": "recommended"},
     {"name": "SecP256r1MLKEM768", "category": "recommended"},
     {"name": "X25519Kyber768Draft00", "category": "recommended"}
@@ -86,6 +98,9 @@
   "signatures": [
     {"name": "ed25519", "category": "recommended"},
     {"name": "ed448", "category": "recommended"},
+    {"name": "mldsa87", "category": "recommended"},
+    {"name": "mldsa65", "category": "recommended"},
+    {"name": "mldsa44", "category": "recommended"},
     {"name": "ecdsa_secp256r1_sha256", "category": "recommended"},
     {"name": "ecdsa_secp384r1_sha384", "category": "recommended"},
     {"name": "ecdsa_secp521r1_sha512", "category": "recommended"},
@@ -100,7 +115,12 @@
     {"name": "rsa_pkcs1_sha512", "category": "acceptable"},
     {"name": "ecdsa_sha1", "category": "insecure", "note": "SHA-1 signature."},
     {"name": "rsa_pkcs1_sha1", "category": "insecure", "note": "SHA-1 signature."},
-    {"name": "rsa_pkcs1_md5", "category": "insecure", "note": "MD5 signature."}
+    {"name": "rsa_pkcs1_md5", "category": "insecure", "note": "MD5 signature."},
+    {"name": "dsa_sha1", "category": "insecure", "note": "DSA signature with SHA-1: FIPS 186-5 no longer approves DSA for signing, and SHA-1 signatures are disallowed (NIST SP 800-131A Rev. 2)."},
+    {"name": "dsa_sha224", "category": "insecure", "note": "DSA signature: FIPS 186-5 no longer approves DSA for signing."},
+    {"name": "dsa_sha256", "category": "insecure", "note": "DSA signature: FIPS 186-5 no longer approves DSA for signing."},
+    {"name": "dsa_sha384", "category": "insecure", "note": "DSA signature: FIPS 186-5 no longer approves DSA for signing."},
+    {"name": "dsa_sha512", "category": "insecure", "note": "DSA signature: FIPS 186-5 no longer approves DSA for signing."}
   ],
   "_comment_security_strength": "Effective security strength in bits (NIST SP 800-57 Part 1 Rev. 5): the weakest link across the classes the server would use. 'symmetric' and 'hash' are keyword->bits pairs scanned in order (most specific first) against the cipher-suite and signature-scheme names; 'asymmetric' maps the certificate key -- RSA/DH modulus via ascending thresholds, an EC field size divided by 'ec_divisor', or a named curve -- to bits; 'levels' bucket the effective bits (ascending, the highest match wins). Re-tuning the numbers here re-tunes the report without touching code.",
   "security_strength": {
@@ -113,23 +133,25 @@
     ],
     "hash": [
       ["sha512", 256], ["sha384", 192], ["sha256", 128], ["sha224", 112],
-      ["ed25519", 128], ["ed448", 224], ["sha1", 80], ["md5", 0]
+      ["ed25519", 128], ["ed448", 224], ["mldsa87", 256], ["mldsa65", 192], ["mldsa44", 128],
+      ["ml-dsa-87", 256], ["ml-dsa-65", 192], ["ml-dsa-44", 128], ["sha1", 80], ["md5", 0]
     ],
     "asymmetric": {
       "rsa_thresholds": [[0, 0], [1024, 80], [2048, 112], [3072, 128], [7680, 192], [15360, 256]],
       "ec_divisor": 2,
-      "named": {"Ed25519": 128, "Ed448": 224}
+      "named": {"Ed25519": 128, "Ed448": 224, "ML-DSA-44": 128, "ML-DSA-65": 192,
+                "ML-DSA-87": 256}
     },
     "levels": [
-      {"min_bits": 0, "id": "broken", "label": "Broken", "description": "Under 80-bit strength; no meaningful protection."},
-      {"min_bits": 80, "id": "legacy", "label": "Legacy", "description": "80-bit; disallowed by NIST since 2013."},
-      {"min_bits": 112, "id": "transitional", "label": "Transitional", "description": "112-bit; acceptable through 2030 (NIST SP 800-57)."},
-      {"min_bits": 128, "id": "acceptable", "label": "Acceptable", "description": "128-bit; the modern baseline."},
-      {"min_bits": 192, "id": "strong", "label": "Strong", "description": "192-bit."},
-      {"min_bits": 256, "id": "top", "label": "Top", "description": "256-bit."}
+      {"min_bits": 0, "id": "broken", "label": "Broken", "description": "No meaningful protection at all."},
+      {"min_bits": 80, "id": "legacy", "label": "Legacy", "description": "Disallowed by NIST since 2013."},
+      {"min_bits": 112, "id": "transitional", "label": "Transitional", "description": "Acceptable through 2030 under NIST SP 800-57; plan the migration now."},
+      {"min_bits": 128, "id": "acceptable", "label": "Acceptable", "description": "The modern baseline."},
+      {"min_bits": 192, "id": "strong", "label": "Strong", "description": "Above the baseline; suitable where confidentiality must hold for decades."},
+      {"min_bits": 256, "id": "top", "label": "Top", "description": "The strongest level these algorithms reach."}
     ]
   },
-  "_comment_vulnerabilities": "Known vulnerabilities detectable from what a server offers on the wire. Adding one is editing this list, not the code: 'detection' is a tree of conditions the tool evaluates -- protocol (a version is supported), cipher_tag (an offered suite carries a shape-tag), combined with all/any/not. The static-RSA surface behind ROBOT is flagged passively here (a suite without forward secrecy); confirming a live Bleichenbacher oracle is the separate active probe in tls/robot.py (behind --active), like Heartbleed. SSL 2.0 is probed on its own (it is not a TLS record) and surfaced as the 'ssl2' protocol, so DROWN is detected here like any other protocol condition.",
+  "_comment_vulnerabilities": "Known vulnerabilities detectable from what a server offers on the wire. Adding one is editing this list, not the code: 'detection' is a tree of conditions the tool evaluates -- protocol (a version is supported), cipher_tag (an offered suite carries a shape-tag), combined with all/any/not. The static-RSA surface behind ROBOT is flagged passively here (a suite without forward secrecy); confirming a live Bleichenbacher oracle is the separate active probe in tls/robot.py (behind --active), like Heartbleed. SSL 2.0 is probed on its own (it is not a TLS record) and surfaced as the 'ssl2' protocol, so DROWN is detected here like any other protocol condition. Two more conditions match the software the greeting names: 'version' (product, affected windows [introduced, fixed) of upstream versions, and 'distributions': each Debian release's first fixed package version, or null when the distribution left it unfixed -- verified against that distribution's security tracker) and 'needs_config' (a precondition only the server's configuration shows). A version in an affected window whose package revision is not in the greeting, or whose release has no verified entry, is reported as undetermined and weighs nothing; 'affects' says whether a vulnerability is about the server, the same software as a client, or a local attacker -- only 'server' moves the grade.",
   "vulnerabilities": [
     {
       "id": "CVE-2016-0800",
@@ -220,6 +242,315 @@
       "remediation": "Offer only ECDHE (or DHE) suites; disable static RSA and static DH key exchange.",
       "references": ["CVE-2017-13099"],
       "detection": {"cipher_tag": "no-forward-secrecy"}
+    },
+    {
+      "id": "CVE-2019-15846",
+      "name": "Exim: remote root through a TLS SNI ending in a backslash",
+      "severity": "critical",
+      "description": "Exim up to and including 4.92.1 lets a local or remote attacker run programs as root by sending an SNI ending in a backslash-null sequence during the TLS handshake; every Exim that accepts TLS is exposed.",
+      "remediation": "Upgrade Exim to 4.92.2 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2019-15846", "https://www.exim.org/static/doc/security/CVE-2019-15846.txt"],
+      "detection": {"version": {"product": "Exim", "affected": [{"introduced": "0", "fixed": "4.92.2"}]}}
+    },
+    {
+      "id": "CVE-2019-16928",
+      "name": "Exim: heap overflow from a long EHLO",
+      "severity": "critical",
+      "description": "Exim 4.92 up to and including 4.92.2 has a heap-based buffer overflow in string_vformat that an extraordinarily long EHLO string reaches; remote code execution seems to be possible.",
+      "remediation": "Upgrade Exim to 4.92.3 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2019-16928", "https://www.exim.org/static/doc/security/CVE-2019-16928.txt"],
+      "detection": {"version": {"product": "Exim", "affected": [{"introduced": "4.92", "fixed": "4.92.3"}]}}
+    },
+    {
+      "id": "CVE-2019-13917",
+      "name": "Exim: root through ${sort} on attacker data",
+      "severity": "high",
+      "description": "Exim 4.85 up to and including 4.92 lets a local or remote attacker run programs as root when the configuration applies the ${sort } expansion to values the attacker controls; the default configuration does not use it.",
+      "remediation": "Upgrade Exim to 4.92.1 or later, and do not apply ${sort } to untrusted data.",
+      "references": ["CVE-2019-13917", "https://www.exim.org/static/doc/security/CVE-2019-13917.txt"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "4.85", "fixed": "4.92.1"}]}}, {"needs_config": "${sort } applied to attacker-controlled values"}]}
+    },
+    {
+      "id": "CVE-2021-38371",
+      "name": "Exim: STARTTLS response injection when sending",
+      "severity": "medium",
+      "affects": "client",
+      "description": "Exim up to and including 4.94.2, when sending mail over STARTTLS, accepts a reply a man-in-the-middle injected after the STARTTLS response as if it came over TLS. It is about Exim as a client, not about this receiving service.",
+      "remediation": "Upgrade Exim to 4.95 or later.",
+      "references": ["CVE-2021-38371", "https://www.exim.org/static/doc/security/CVE-2021-38371.txt"],
+      "detection": {"version": {"product": "Exim", "affected": [{"introduced": "0", "fixed": "4.95"}]}}
+    },
+    {
+      "id": "CVE-2025-30232",
+      "name": "Exim: use-after-free with command-line access",
+      "severity": "high",
+      "affects": "local",
+      "description": "Exim 4.96, 4.97, 4.98 and 4.98.1 have a use-after-free with potential for privilege escalation by somebody who already has command-line access to the host; it is not reachable over SMTP.",
+      "remediation": "Upgrade Exim to 4.98.2 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2025-30232", "https://www.exim.org/static/doc/security/CVE-2025-30232.txt", "https://code.exim.org/exim/exim/releases/tag/exim-4.98.2"],
+      "detection": {"version": {"product": "Exim", "affected": [{"introduced": "4.96", "fixed": "4.98.2"}]}}
+    },
+    {
+      "id": "CVE-2026-48840",
+      "name": "Exim: stack memory leaked through a malformed PROXY v2 header",
+      "severity": "medium",
+      "description": "Exim 4.88 up to and including 4.99.3, built with SUPPORT_PROXY and with a non-empty hosts_proxy, leaks uninitialised stack memory into the SMTP greeting when a listed proxy host sends a malformed PROXY v2 frame (pre-authentication; it helps defeat ASLR).",
+      "remediation": "Upgrade Exim to 4.99.4 or later, or empty hosts_proxy.",
+      "references": ["CVE-2026-48840", "https://www.exim.org/static/doc/security/EXIM-Security-2026-05-19.1.txt"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "4.88", "fixed": "4.99.4"}]}}, {"needs_config": "SUPPORT_PROXY with a non-empty hosts_proxy"}]}
+    },
+    {
+      "id": "CVE-2019-10149",
+      "name": "Exim: possible remote exploit in 4.87 to 4.91 (Return of the WIZard)",
+      "severity": "critical",
+      "description": "Exim 4.87 up to and including 4.91 has what the Exim advisory calls a possible remote exploit; how severe it is depends on how close the runtime configuration is to the standard one. Exim 4.92 is not vulnerable.",
+      "remediation": "Upgrade Exim to 4.92 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2019-10149", "https://www.exim.org/static/doc/security/CVE-2019-10149.txt"],
+      "detection": {"version": {"product": "Exim", "affected": [{"introduced": "4.87", "fixed": "4.92"}]}}
+    },
+    {
+      "id": "CVE-2020-28017",
+      "name": "Exim: integer overflow in receive_add_recipient() (21Nails)",
+      "severity": "high",
+      "description": "Exim before 4.94.2 (every version since at least 2004) overflows an integer when a message has a huge number of recipients; Qualys shows it unauthenticated as remote code execution as the \"exim\" user, but it needs more than 25 GB of memory in the default configuration.",
+      "remediation": "Upgrade Exim to 4.94.2 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2020-28017", "https://www.exim.org/static/doc/security/CVE-2020-qualys/CVE-2020-28017-RCPTL.txt", "https://code.exim.org/exim/exim/releases/tag/exim-4.94.2"],
+      "detection": {"version": {"product": "Exim", "affected": [{"introduced": "0", "fixed": "4.94.2"}]}}
+    },
+    {
+      "id": "CVE-2020-28020",
+      "name": "Exim: integer overflow in receive_msg() (21Nails)",
+      "severity": "critical",
+      "description": "Exim before 4.92 overflows the header size counter when it receives about 1 GB of headers, which lets an unauthenticated remote attacker execute commands as the \"exim\" user. The fix was not flagged as a security patch, so long-term distributions did not backport it.",
+      "remediation": "Upgrade Exim to 4.92 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2020-28020", "https://www.exim.org/static/doc/security/CVE-2020-qualys/CVE-2020-28020-HSIZE.txt", "https://code.exim.org/exim/exim/releases/tag/exim-4.94.2"],
+      "detection": {"version": {"product": "Exim", "affected": [{"introduced": "0", "fixed": "4.92"}]}}
+    },
+    {
+      "id": "CVE-2020-28018",
+      "name": "Exim: use-after-free in tls-openssl.c (21Nails)",
+      "severity": "critical",
+      "description": "Exim 4.90 up to (but not including) 4.94.2, built with OpenSSL, with STARTTLS and PIPELINING enabled (the default), has a use-after-free in tls-openssl.c that Qualys turns into unauthenticated remote code execution as the \"exim\" user. Qualys gives 4.90 to 4.93 as exploitable because the path needs X_PIPE_CONNECT disabled, the default before 4.94; 4.94 and 4.94.1 still carry the bug when built without it, and the fix is 4.94.2 (Exim's release notes and the CVE record: \"Exim 4 before 4.94.2\"). GnuTLS builds are not affected.",
+      "remediation": "Upgrade Exim to 4.94.2 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2020-28018", "https://www.exim.org/static/doc/security/CVE-2020-qualys/CVE-2020-28018-OCORK.txt", "https://code.exim.org/exim/exim/releases/tag/exim-4.94.2"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "4.90", "fixed": "4.94.2"}]}}, {"needs_config": "built with OpenSSL (not GnuTLS); 4.94 and 4.94.1 only without pipe-connect support (X_PIPE_CONNECT)"}]}
+    },
+    {
+      "id": "CVE-2020-28021",
+      "name": "Exim: new-line injection into the spool header through MAIL FROM AUTH= (21Nails)",
+      "severity": "high",
+      "description": "Exim before 4.94.2 lets an authenticated SMTP client inject a new line into the spool header file through the AUTH= parameter of MAIL FROM, which Qualys turns into remote code execution as root.",
+      "remediation": "Upgrade Exim to 4.94.2 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2020-28021", "https://www.exim.org/static/doc/security/CVE-2020-qualys/CVE-2020-28021-MAUTH.txt", "https://code.exim.org/exim/exim/releases/tag/exim-4.94.2"],
+      "detection": {"version": {"product": "Exim", "affected": [{"introduced": "0", "fixed": "4.94.2"}]}}
+    },
+    {
+      "id": "CVE-2020-28022",
+      "name": "Exim: heap out-of-bounds read and write in extract_option() (21Nails)",
+      "severity": "high",
+      "description": "Exim 4.89 up to (but not including) 4.94.2 reads and writes out of bounds on the heap; Qualys could not exploit it, but if exploitable it gives an unauthenticated remote attacker command execution as the \"exim\" user.",
+      "remediation": "Upgrade Exim to 4.94.2 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2020-28022", "https://www.exim.org/static/doc/security/CVE-2020-qualys/CVE-2020-28022-EXOPT.txt", "https://code.exim.org/exim/exim/releases/tag/exim-4.94.2"],
+      "detection": {"version": {"product": "Exim", "affected": [{"introduced": "4.89", "fixed": "4.94.2"}]}}
+    },
+    {
+      "id": "CVE-2020-28023",
+      "name": "Exim: out-of-bounds read in smtp_setup_msg() (21Nails)",
+      "severity": "medium",
+      "description": "Exim 4.88 up to (but not including) 4.94.2 reads out of bounds in smtp_setup_msg(), which may disclose sensitive information to an unauthenticated remote attacker (Qualys: not exploitable on Debian).",
+      "remediation": "Upgrade Exim to 4.94.2 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2020-28023", "https://www.exim.org/static/doc/security/CVE-2020-qualys/CVE-2020-28023-SCHAD.txt", "https://code.exim.org/exim/exim/releases/tag/exim-4.94.2"],
+      "detection": {"version": {"product": "Exim", "affected": [{"introduced": "4.88", "fixed": "4.94.2"}]}}
+    },
+    {
+      "id": "CVE-2020-28019",
+      "name": "Exim: function pointer not reset after a BDAT error (21Nails)",
+      "severity": "medium",
+      "description": "Exim 4.88 up to (but not including) 4.94.2 does not reset a function pointer after a BDAT error (for instance a message over message_size_limit); Qualys shows an unauthenticated remote crash by stack exhaustion.",
+      "remediation": "Upgrade Exim to 4.94.2 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2020-28019", "https://www.exim.org/static/doc/security/CVE-2020-qualys/CVE-2020-28019-BDATA.txt", "https://code.exim.org/exim/exim/releases/tag/exim-4.94.2"],
+      "detection": {"version": {"product": "Exim", "affected": [{"introduced": "4.88", "fixed": "4.94.2"}]}}
+    },
+    {
+      "id": "CVE-2020-28024",
+      "name": "Exim: heap buffer underflow in smtp_ungetc() (21Nails)",
+      "severity": "high",
+      "description": "Exim before 4.94.2, with TLS and either TLS-on-connect or X_PIPE_CONNECT enabled, has a heap buffer underflow in smtp_ungetc(); Qualys did not try to exploit it, but if exploitable it gives an unauthenticated remote attacker command execution as the \"exim\" user.",
+      "remediation": "Upgrade Exim to 4.94.2 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2020-28024", "https://www.exim.org/static/doc/security/CVE-2020-qualys/CVE-2020-28024-UNGET.txt", "https://code.exim.org/exim/exim/releases/tag/exim-4.94.2"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "0", "fixed": "4.94.2"}]}}, {"needs_config": "TLS-on-connect or X_PIPE_CONNECT enabled"}]}
+    },
+    {
+      "id": "CVE-2020-28025",
+      "name": "Exim: heap out-of-bounds read in pdkim_finish_bodyhash() (21Nails)",
+      "severity": "medium",
+      "description": "Exim 4.70 up to (but not including) 4.94.2, when acl_smtp_dkim is set (it is unset by default), reads out of bounds on the heap while verifying a DKIM body hash, which an unauthenticated remote attacker may turn into an information disclosure.",
+      "remediation": "Upgrade Exim to 4.94.2 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2020-28025", "https://www.exim.org/static/doc/security/CVE-2020-qualys/CVE-2020-28025-BHASH.txt", "https://code.exim.org/exim/exim/releases/tag/exim-4.94.2"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "4.70", "fixed": "4.94.2"}]}}, {"needs_config": "acl_smtp_dkim set"}]}
+    },
+    {
+      "id": "CVE-2020-28026",
+      "name": "Exim: line truncation and injection in spool_read_header() (21Nails)",
+      "severity": "high",
+      "description": "Exim before 4.94.2, with DSN (delivery status notification) enabled (it is disabled by default), truncates and injects lines in spool_read_header(); Qualys did not try to exploit it, but if exploitable it gives an unauthenticated remote attacker command execution as root.",
+      "remediation": "Upgrade Exim to 4.94.2 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2020-28026", "https://www.exim.org/static/doc/security/CVE-2020-qualys/CVE-2020-28026-FGETS.txt", "https://code.exim.org/exim/exim/releases/tag/exim-4.94.2"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "0", "fixed": "4.94.2"}]}}, {"needs_config": "DSN enabled"}]}
+    },
+    {
+      "id": "CVE-2023-42115",
+      "name": "Exim: out-of-bounds write in the EXTERNAL authenticator",
+      "severity": "critical",
+      "description": "Exim before 4.96.1 has an out-of-bounds write in AUTH handling when it offers EXTERNAL authentication (CVSS 9.8, ZDI-23-1469). The advisory gives no first affected version.",
+      "remediation": "Upgrade Exim to 4.96.1 or later (or the distribution package that carries the fix), or stop offering EXTERNAL authentication.",
+      "references": ["CVE-2023-42115", "https://www.exim.org/static/doc/security/CVE-2023-zdi.txt"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "0", "fixed": "4.96.1"}]}}, {"needs_config": "EXTERNAL authentication offered"}]}
+    },
+    {
+      "id": "CVE-2023-42116",
+      "name": "Exim: stack buffer overflow in the SPA (NTLM) authenticator",
+      "severity": "high",
+      "description": "Exim before 4.96.1, when it uses SPA (NTLM) authentication, has a stack-based buffer overflow triggered by the SMTP challenge (CVSS 8.1, ZDI-23-1470). The advisory gives no first affected version.",
+      "remediation": "Upgrade Exim to 4.96.1 or later (or the distribution package that carries the fix), or do not use SPA (NTLM) authentication.",
+      "references": ["CVE-2023-42116", "https://www.exim.org/static/doc/security/CVE-2023-zdi.txt"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "0", "fixed": "4.96.1"}]}}, {"needs_config": "SPA (NTLM) authentication in use"}]}
+    },
+    {
+      "id": "CVE-2023-42114",
+      "name": "Exim: out-of-bounds read in the SPA (NTLM) challenge",
+      "severity": "low",
+      "description": "Exim before 4.96.1, when it uses SPA (NTLM) authentication, reads out of bounds while handling the NTLM challenge (CVSS 3.7, ZDI-23-1468). The advisory gives no first affected version.",
+      "remediation": "Upgrade Exim to 4.96.1 or later (or the distribution package that carries the fix), or do not use SPA (NTLM) authentication.",
+      "references": ["CVE-2023-42114", "https://www.exim.org/static/doc/security/CVE-2023-zdi.txt"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "0", "fixed": "4.96.1"}]}}, {"needs_config": "SPA (NTLM) authentication in use"}]}
+    },
+    {
+      "id": "CVE-2023-42117",
+      "name": "Exim: unneutralised proxy-protocol data",
+      "severity": "high",
+      "description": "Exim before 4.96.2, behind a proxy-protocol proxy that is not trusted, does not neutralise special elements in the proxy-protocol data (CVSS 8.1, ZDI-23-1471; SOCKS is not affected). The advisory gives no first affected version.",
+      "remediation": "Upgrade Exim to 4.96.2 or later (or the distribution package that carries the fix), and accept the proxy protocol only from trusted proxies.",
+      "references": ["CVE-2023-42117", "https://www.exim.org/static/doc/security/CVE-2023-zdi.txt"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "0", "fixed": "4.96.2"}]}}, {"needs_config": "proxy protocol from an untrusted proxy (hosts_proxy)"}]}
+    },
+    {
+      "id": "CVE-2023-42119",
+      "name": "Exim: out-of-bounds read in dnsdb lookups",
+      "severity": "low",
+      "description": "Exim before 4.96.2 reads out of bounds in dnsdb lookups when its resolver does not validate the data it returns (CVSS 3.1, ZDI-23-1473). The advisory gives no first affected version.",
+      "remediation": "Upgrade Exim to 4.96.2 or later (or the distribution package that carries the fix), and use a trustworthy resolver that validates the records.",
+      "references": ["CVE-2023-42119", "https://www.exim.org/static/doc/security/CVE-2023-zdi.txt"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "0", "fixed": "4.96.2"}]}}, {"needs_config": "dnsdb lookups through a resolver that does not validate"}]}
+    },
+    {
+      "id": "CVE-2025-26794",
+      "name": "Exim 4.98: SQL injection into the SQLite hints database through ETRN",
+      "severity": "high",
+      "description": "Exim 4.98 (older versions are not affected), built with _USE_SQLITE_ for the hints database, with ETRN accepted (acl_smtp_etrn; the default is deny) and smtp_etrn_serialize true (the default), allows an SQL injection.",
+      "remediation": "Upgrade Exim to 4.98.1 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2025-26794", "https://www.exim.org/static/doc/security/CVE-2025-26794.txt"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "4.98", "fixed": "4.98.1"}]}}, {"needs_config": "_USE_SQLITE_ hints database and ETRN accepted"}]}
+    },
+    {
+      "id": "CVE-2025-67896",
+      "name": "Exim 4.99: remote heap corruption",
+      "severity": "high",
+      "description": "Exim 4.99, in configurations the advisory does not detail, lets a remote unauthenticated attacker corrupt the heap; the reporter did not build a code-execution chain. 4.98.1 is not affected, and the advisory does not say about other versions.",
+      "remediation": "Upgrade Exim to 4.99.1 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2025-67896", "EXIM-Security-2025-12-09.1", "https://www.exim.org/static/doc/security/EXIM-Security-2025-12-09.1/oss-security.txt", "https://code.exim.org/exim/exim/releases/tag/exim-4.99.1"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "4.99", "fixed": "4.99.1"}]}}, {"needs_config": "a vulnerable configuration the advisory does not name"}]}
+    },
+    {
+      "id": "CVE-2026-45185",
+      "name": "Exim: use-after-free in BDAT over GnuTLS",
+      "severity": "critical",
+      "description": "Exim 4.97 up to and including 4.99.2, built with GnuTLS (USE_GNUTLS=yes), has a remotely reachable use-after-free when a client sends a TLS close_notify before the end of a BDAT (CHUNKING) transfer and then a cleartext byte (CVSS 9.8). OpenSSL builds are not affected.",
+      "remediation": "Upgrade Exim to 4.99.3 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2026-45185", "EXIM-Security-2026-05-01.1", "https://www.exim.org/static/doc/security/CVE-2026-45185/EXIM-Security-2026-05-01.1.txt"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "4.97", "fixed": "4.99.3"}]}}, {"needs_config": "built with GnuTLS (USE_GNUTLS=yes)"}]}
+    },
+    {
+      "id": "EXIM-Security-2026-09-12.1",
+      "name": "Exim: heap over-read in the proxy protocol",
+      "severity": "high",
+      "description": "Exim 4.83 up to and including 4.100, built and configured for the proxy protocol, lets a remote attacker read up to about 230 bytes past the end of a heap allocation when the configured proxy is buggy or compromised.",
+      "remediation": "Upgrade Exim to 4.100.1 or later, or to the distribution package that carries the fix.",
+      "references": ["EXIM-Security-2026-09-12.1", "GCVE-25-2026-09-50-1", "https://www.exim.org/static/doc/security/EXIM-Security-2026-09-12.1/EXIM-Security-2026-09-12.1.txt"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "4.83", "fixed": "4.100.1"}]}}, {"needs_config": "proxy protocol built and configured (hosts_proxy)"}]}
+    },
+    {
+      "id": "EXIM-Security-2026-09-12.2",
+      "name": "Exim: uninitialised stack data in proxy protocol v2",
+      "severity": "high",
+      "description": "Exim 4.83 up to and including 4.100, built and configured for the proxy protocol, uses uninitialised data with an incomplete PROXY v2 header, which lets a remote attacker make stack data leak when the configured proxy is buggy or compromised.",
+      "remediation": "Upgrade Exim to 4.100.1 or later, or to the distribution package that carries the fix.",
+      "references": ["EXIM-Security-2026-09-12.2", "GCVE-25-2026-09-55-1", "https://www.exim.org/static/doc/security/EXIM-Security-2026-09-12.2/EXIM-Security-2026-09-12.2.txt"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "4.83", "fixed": "4.100.1"}]}}, {"needs_config": "proxy protocol built and configured (hosts_proxy)"}]}
+    },
+    {
+      "id": "EXIM-Security-2026-09-12.3",
+      "name": "Exim: use-after-free with tls_early_banner_hosts",
+      "severity": "low",
+      "description": "Exim 4.98 up to and including 4.100, built with GnuTLS 3.6.4 or later, accepting TLS-on-connect and with the non-default tls_early_banner_hosts option set, lets a remote attacker cause a use-after-free that can crash a receiving process.",
+      "remediation": "Upgrade Exim to 4.100.1 or later (or the distribution package that carries the fix), or unset tls_early_banner_hosts.",
+      "references": ["EXIM-Security-2026-09-12.3", "GCVE-25-2026-09-51-1", "https://www.exim.org/static/doc/security/EXIM-Security-2026-09-12.3/EXIM-Security-2026-09-12.3.txt"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "4.98", "fixed": "4.100.1"}]}}, {"needs_config": "GnuTLS build, TLS-on-connect and tls_early_banner_hosts set"}]}
+    },
+    {
+      "id": "EXIM-Security-2026-09-12.4",
+      "name": "Exim: SMTP smuggling after a data-phase rejection",
+      "severity": "medium",
+      "description": "Every Exim up to and including 4.100 lets a remote attacker have a message submitted that differs from the one sent, by placing crafted data after the rejection point of a message that is rejected in the data phase (SMTP smuggling).",
+      "remediation": "Upgrade Exim to 4.100.1 or later, or to the distribution package that carries the fix.",
+      "references": ["EXIM-Security-2026-09-12.4", "GCVE-25-2026-09-56-1", "https://www.exim.org/static/doc/security/EXIM-Security-2026-09-12.4/EXIM-Security-2026-09-12.4.txt"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "0", "fixed": "4.100.1"}]}}, {"needs_config": "an ACL that rejects messages in the data phase"}]}
+    },
+    {
+      "id": "EXIM-Security-2026-11-19.1",
+      "name": "Exim 4.100: heap out-of-bounds write while receiving SMTP",
+      "severity": "high",
+      "description": "Exim 4.100 and 4.100.1 let a remote attacker write outside an allocated heap area while receiving a message over SMTP (header decoding), followed by an expansion run with root privileges.",
+      "remediation": "Upgrade Exim to 4.100.2 or later, or to the distribution package that carries the fix.",
+      "references": ["EXIM-Security-2026-11-19.1", "GCVE-25-2026-11-82-1", "https://www.exim.org/static/doc/security/EXIM-Security-2026-11-19.1/EXIM-Security-2026-11-19.1.txt"],
+      "detection": {"version": {"product": "Exim", "affected": [{"introduced": "4.100", "fixed": "4.100.2"}]}}
+    },
+    {
+      "id": "CVE-2016-9963",
+      "name": "Exim: private information leaked to a remote host when DKIM-signing",
+      "severity": "medium",
+      "affects": "client",
+      "description": "Exim 4.69 up to and including 4.87, when it sends a multi-recipient message signed with DKIM (dkim_private_key) over PRDR or LMTP and the destination rejects a recipient after DATA, leaks private information to the remote host. It is about Exim delivering mail, not about this receiving service.",
+      "remediation": "Upgrade Exim to 4.87.1, 4.88 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2016-9963", "https://www.exim.org/static/doc/security/CVE-2016-9963.txt"],
+      "detection": {"all": [{"version": {"product": "Exim", "affected": [{"introduced": "4.69", "fixed": "4.87.1"}]}}, {"needs_config": "DKIM signing with PRDR or LMTP"}]}
+    },
+    {
+      "id": "CVE-2023-51765",
+      "name": "Sendmail: SMTP smuggling",
+      "severity": "medium",
+      "description": "Sendmail through 8.17.2 accepts <LF>.<CR><LF> as the end of the message data, so a sender can smuggle a second message with a spoofed MAIL FROM past SPF through a server that does not.",
+      "remediation": "Upgrade Sendmail to 8.18 or later (or the distribution package that carries the fix) and reject bare line feeds.",
+      "references": ["CVE-2023-51765", "https://security-tracker.debian.org/tracker/CVE-2023-51765"],
+      "detection": {"version": {"product": "Sendmail", "affected": [{"introduced": "0", "fixed": "8.18"}], "distributions": {"debian11": "8.15.2-22+deb11u1", "debian12": "8.17.1.9-2+deb12u2"}}}
+    },
+    {
+      "id": "CVE-2024-34055",
+      "name": "Cyrus IMAP: memory exhaustion through many literals",
+      "severity": "medium",
+      "description": "Cyrus IMAP before 3.8.3 lets an authenticated user make the server allocate memory without bound by sending many literals in a single command.",
+      "remediation": "Upgrade Cyrus IMAP to 3.8.3 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2024-34055", "https://security-tracker.debian.org/tracker/CVE-2024-34055"],
+      "detection": {"version": {"product": "Cyrus IMAP", "affected": [{"introduced": "0", "fixed": "3.8.3"}], "distributions": {"debian11": null, "debian12": "3.6.1-4+deb12u4"}}}
+    },
+    {
+      "id": "CVE-2021-33582",
+      "name": "Cyrus IMAP: hash-table flooding hangs the daemon",
+      "severity": "medium",
+      "description": "Cyrus IMAP before 3.0.16, 3.2.8 and 3.4.2 lets a remote attacker hang the daemon for minutes with input that piles many entries into one hash-table bucket.",
+      "remediation": "Upgrade Cyrus IMAP to 3.4.2, 3.2.8 or 3.0.16 or later, or to the distribution package that carries the fix.",
+      "references": ["CVE-2021-33582", "https://security-tracker.debian.org/tracker/CVE-2021-33582"],
+      "detection": {"version": {"product": "Cyrus IMAP", "affected": [{"introduced": "0", "fixed": "3.0.16"}, {"introduced": "3.1", "fixed": "3.2.8"}, {"introduced": "3.3", "fixed": "3.4.2"}], "distributions": {"debian10": "3.0.8-6+deb10u6", "debian11": "3.2.6-2+deb11u1"}}}
     }
   ]
 }

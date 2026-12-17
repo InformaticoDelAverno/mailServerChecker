@@ -1,0 +1,47 @@
+{
+  "name": "CNSA 2.0",
+  "authority": "NSA",
+  "kind": "algorithm-strength",
+  "edition": "draft-becker-cnsa2-tls-profile-06",
+  "reference": "Commercial National Security Algorithm (CNSA) Suite 2.0 Profile for TLS 1.3 (draft-becker-cnsa2-tls-profile-06, October 2026): 'Any algorithm other than ML-KEM-1024 offered by the client MUST NOT be accepted by a CNSA TLS server establishing a CNSA-compliant connection.' Algorithms from NSA CSA U/OO/194427-22, Table IV.",
+  "reference_es": "Commercial National Security Algorithm (CNSA) Suite 2.0 Profile for TLS 1.3 (draft-becker-cnsa2-tls-profile-06, octubre de 2026): un servidor TLS de CNSA no debe aceptar ningún algoritmo distinto de ML-KEM-1024 que ofrezca el cliente. Algoritmos de NSA CSA U/OO/194427-22, tabla IV.",
+  "url": "https://datatracker.ietf.org/doc/html/draft-becker-cnsa2-tls-profile-06",
+  "summary": "The quantum-resistant NSA suite over TLS 1.3: ML-KEM-1024 key establishment, ML-DSA-87 signatures and certificates, TLS_AES_256_GCM_SHA384, no classical or hybrid fallback and no 0-RTT.",
+  "summary_es": "La suite de la NSA resistente a la computación cuántica sobre TLS 1.3: claves con ML-KEM-1024, firmas y certificados ML-DSA-87, TLS_AES_256_GCM_SHA384, sin respaldo clásico ni híbrido y sin 0-RTT.",
+  "notes": "Expect every mail server to fail today: the TLS profile is still an Internet-Draft and mainstream MTAs offer neither pure ML-KEM-1024 nor ML-DSA-87 certificates. A failure measures the migration gap, not a misconfiguration. Section 5 lets a server also serve non-CNSA peers, but this profile, like cnsa-1.0, judges what the server accepts: any other version, suite, group or signature it accepts is reported. The hybrid SecP384r1MLKEM1024 is not allowed: section 7.2.1 admits ML-KEM-1024 alone. HKDF with SHA-384 (section 4) comes with TLS_AES_256_GCM_SHA384. cnsa-1.0 is the transitional profile current software can meet.",
+  "notes_es": "Hoy cabe esperar que todos los servidores de correo incumplan: el perfil de TLS sigue siendo un borrador de Internet, y los MTA más extendidos no ofrecen ni ML-KEM-1024 puro ni certificados ML-DSA-87. Un incumplimiento mide lo que falta de la migración, no un error de configuración. La sección 5 permite que un servidor atienda también a pares que no son CNSA, pero este perfil, como cnsa-1.0, juzga lo que el servidor acepta: se informa de cualquier otra versión, suite, grupo o firma que acepte. El híbrido SecP384r1MLKEM1024 no se admite: la sección 7.2.1 solo admite ML-KEM-1024. HKDF con SHA-384 (sección 4) viene con TLS_AES_256_GCM_SHA384. cnsa-1.0 es el perfil de transición que el software actual puede cumplir.",
+  "protocols": {
+    "allow": [
+      "tls1_3"
+    ]
+  },
+  "cipher_suites": {
+    "allow": [
+      "TLS_AES_256_GCM_SHA384"
+    ]
+  },
+  "groups": {
+    "allow": [
+      "MLKEM1024"
+    ]
+  },
+  "signature_algorithms": {
+    "allow": [
+      "mldsa87"
+    ]
+  },
+  "certificate": {
+    "allow_key_types": [
+      "ML-DSA-87"
+    ],
+    "allow_signatures": [
+      "ML-DSA-87"
+    ],
+    "require_revocation_info": true
+  },
+  "early_data": {
+    "forbid": true
+  },
+  "minimum_security_strength": 192,
+  "require_post_quantum": true
+}

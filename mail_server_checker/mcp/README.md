@@ -12,4 +12,4 @@ y se registra ese comando en un cliente MCP.
 |---|---|
 | [`__init__.py`](__init__.py) | Marca el subpaquete y reexporta `MCPServer` y `main`. |
 | [`__main__.py`](__main__.py) | Permite `python -m mail_server_checker.mcp`. |
-| [`server.py`](server.py) | El servidor MCP: el transporte JSON-RPC, las herramientas (`scan`, `help`, `list_profiles`, `list_plugins`) derivadas del propio parser de la CLI, y el arranque. Gemelo del web. |
+| [`server.py`](server.py) | El servidor MCP: el transporte JSON-RPC, las herramientas (`scan`, `help`, `list_profiles`, `list_plugins`) derivadas del propio parser de la CLI, y el arranque. |

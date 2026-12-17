@@ -11,11 +11,15 @@ doubt fails closed: an unverifiable chain reports *not validated*, never *valida
 from __future__ import annotations
 
 import hashlib
+import os
 import socket
 import struct
 from typing import Callable, Dict, List, Optional, Tuple
 
+from . import budget
 from .crypto import ec, ecdsa, ed25519, rsa
+from .names import encode_labels
+from .resolver import answers_query, receive_answer
 
 TYPE_DS = 43
 TYPE_RRSIG = 46
@@ -36,16 +40,37 @@ ROOT_ANCHORS: Dict[int, str] = {
     38696: "683d2d0acb8c9b712a1948b27f741219298d0a450d612c483af444a4c0fb2b16",
 }
 
-# RRSIG/DNSKEY algorithm -> (hash name, family); DS digest type -> hash name.
-_RSA_HASHES = {8: "sha256", 10: "sha512"}
+# RRSIG/DNSKEY algorithm -> (hash name, family); DS digest type -> hash name. RSASHA1 (5),
+# its NSEC3 twin (7) and the SHA-1 DS (type 1) are validated because RFC 8624 3.1/3.3 says a
+# validator MUST: they still sign real zones, and refusing them would report a weak-but-sound
+# chain as broken. Their weakness is reported on its own (DNSSEC-WEAK-ALGORITHM / -DS-DIGEST).
+_RSA_HASHES = {5: "sha1", 7: "sha1", 8: "sha256", 10: "sha512"}
 _ECDSA = {13: (ec.P256, "sha256"), 14: (ec.P384, "sha384")}
 _ED25519 = 15
-_DS_DIGESTS = {2: hashlib.sha256, 4: hashlib.sha384}
+_DS_DIGESTS = {1: hashlib.sha1, 2: hashlib.sha256, 4: hashlib.sha384}
+#: Every DNSKEY/RRSIG algorithm this validator verifies.
+_SUPPORTED_ALGORITHMS = frozenset(_RSA_HASHES) | frozenset(_ECDSA) | {15}
 _MAX_ZONES = 12  # a sanity bound on the delegation depth walked
+_MAX_NSEC3_ITERATIONS = 100  # RFC 9276 3.2: a higher count is treated as insecure
 
 
 class _ChainError(Exception):
     """Anything that stops the chain being proven; caught and reported as not validated."""
+
+
+class _UnansweredError(_ChainError):
+    """A query in the chain got no answer (a timeout, a dropped fragment, TCP refused), or
+    the root keys did not match the anchor this run trusts: the chain could not be BUILT,
+    which says nothing about whether it is valid (RFC 4035 4.3: indeterminate)."""
+
+
+class _UnsupportedError(_ChainError):
+    """The zone signs only with algorithms or DS digests this validator does not implement:
+    RFC 4035 5.2 treats such a zone as insecure, never as bogus."""
+
+
+#: The validation outcomes of :func:`validation_status`.
+SECURE, BOGUS, INDETERMINATE, UNSUPPORTED = "secure", "bogus", "indeterminate", "unsupported"
 
 
 def _read_name(message: bytes, offset: int) -> Tuple[List[bytes], int]:
@@ -219,7 +244,8 @@ def _verify_signature(dnskey_rdata: bytes, signature: _Rrsig, message: bytes) ->
         return ecdsa.verify(curve, b"\x04" + public, r, s, message, hash_name)
     if algorithm == _ED25519:
         return ed25519.verify(public, message, signature.signature)
-    return False
+    # Ed448 (16), GOST, a private algorithm...: not "did not verify" -- not verifiable here.
+    raise _UnsupportedError(f"DNSSEC algorithm {algorithm} is not implemented")
 
 
 def _verify_rrset(
@@ -261,6 +287,7 @@ def _authenticated_keys(
     """
     keys = _dnskeys(dnskey_records)
     owner_name, rdatas = _rrset(dnskey_records, TYPE_DNSKEY)
+    unsupported = False
     for record in dnskey_records:
         if record.rtype != TYPE_RRSIG:
             continue
@@ -270,8 +297,13 @@ def _authenticated_keys(
         key = keys.get(signature.key_tag)
         if key is None or not anchor(key) or not signature.inception <= now <= signature.expiration:
             continue  # a self-signed or expired RRSIG by a non-anchored key does not count
-        if _verify_signature(key, signature, _signed_data(owner_name, rdatas, signature)):
-            return keys
+        try:
+            if _verify_signature(key, signature, _signed_data(owner_name, rdatas, signature)):
+                return keys
+        except _UnsupportedError:
+            unsupported = True  # another RRSIG, in an algorithm we have, may still verify
+    if unsupported:
+        raise _UnsupportedError("the DNSKEY RRset is signed only with an unsupported algorithm")
     raise _ChainError("the DNSKEY RRset is not validated by an anchored key")
 
 
@@ -302,10 +334,26 @@ def validate_records(
     root key -- the RRSIG verifies under DNSKEYs whose chain of DS records walks up to a
     hardcoded root anchor. Fails closed: any gap returns ``False``, so a caller may treat
     ``True`` as "these records are genuine" and anything else as "not proven"."""
+    return validation_status(owner, rtype, now, fetch) == SECURE
+
+
+def validation_status(
+    owner: str, rtype: int, now: int, fetch: Callable[[str, int], Optional[bytes]]
+) -> str:
+    """How the RRset of ``rtype`` at ``owner`` validates: :data:`SECURE` (authenticated to
+    the root anchor), :data:`BOGUS` (the chain was built and does not validate, or a link is
+    missing from it), :data:`INDETERMINATE` (a query got no answer, or the root keys do not
+    match this run's anchor: nothing can be said) or :data:`UNSUPPORTED` (the zone signs only
+    with algorithms or digests this validator does not implement: insecure for it, RFC 4035
+    5.2, never broken)."""
     try:
-        return _validate_rrset(owner, rtype, now, fetch)
+        return SECURE if _validate_rrset(owner, rtype, now, fetch) else BOGUS
+    except _UnansweredError:
+        return INDETERMINATE
+    except _UnsupportedError:
+        return UNSUPPORTED
     except (_ChainError, struct.error, IndexError, ValueError):
-        return False
+        return BOGUS
 
 
 def _fetch_records(
@@ -313,7 +361,7 @@ def _fetch_records(
 ) -> List[_Record]:
     response = fetch(name, rtype)
     if response is None:
-        raise _ChainError(f"no response for {name}/{rtype}")
+        raise _UnansweredError(f"no response for {name}/{rtype}")
     return _parse_answers(response)
 
 
@@ -351,10 +399,23 @@ def _authenticated_zone_keys(
     else:
         raise _ChainError("delegation too deep")
 
-    keys = _authenticated_keys(_fetch_records(fetch, ".", TYPE_DNSKEY), [], now, _root_anchor)
+    try:
+        keys = _authenticated_keys(_fetch_records(fetch, ".", TYPE_DNSKEY), [], now,
+                                   _root_anchor)
+    except (_UnansweredError, _UnsupportedError):
+        raise
+    except _ChainError as exc:
+        # The root keys do not match the anchor this run trusts (an internal root, a zone
+        # signed under a private anchor): the chain cannot be built from here at all.
+        raise _UnansweredError(f"the root DNSKEY set does not match the trust anchor: {exc}") \
+            from exc
     for zone_labels, ds_records in reversed(chain):
         _verify_rrset(ds_records, TYPE_DS, keys, now)  # the DS set is signed by the parent
         _, ds_rdatas = _rrset(ds_records, TYPE_DS)
+        if not any(struct.unpack(">HBB", ds[:4])[1] in _SUPPORTED_ALGORITHMS
+                   and struct.unpack(">HBB", ds[:4])[2] in _DS_DIGESTS for ds in ds_rdatas):
+            # RFC 4035 5.2: no DS this validator can use -> the zone is insecure for it.
+            raise _UnsupportedError("no DS record uses a supported algorithm and digest")
         dnskey_records = _fetch_records(fetch, _dotted(zone_labels), TYPE_DNSKEY)
         keys = _authenticated_keys(dnskey_records, zone_labels, now,
                                    _ds_anchor(zone_labels, ds_rdatas))
@@ -379,9 +440,13 @@ def _in_bailiwick(signer: List[bytes], owner: List[bytes]) -> bool:
 def _validate_rrset(
     owner: str, rtype: int, now: int, fetch: Callable[[str, int], Optional[bytes]]
 ) -> bool:
-    records = _fetch_records(fetch, owner, rtype)
+    response = fetch(owner, rtype)
+    if response is None:
+        raise _UnansweredError(f"no response for {owner}/{rtype}")
+    records = _parse_answers(response)
     record_owner, _rdatas = _rrset(records, rtype)
-    zone = _rrsig_for(records, rtype).signer  # the zone that signed this RRset
+    signature = _rrsig_for(records, rtype)
+    zone = signature.signer  # the zone that signed this RRset
     # Bind the signature to the queried name (RFC 4035 5.3.1). Without this, an attacker who
     # controls any DNSSEC-signed zone (a real DS->root chain) can sign an RRset for someone
     # else's name with their own key and it would validate: the RRset owner must be the name we
@@ -393,7 +458,42 @@ def _validate_rrset(
         raise _ChainError("the RRSIG signer is not in bailiwick for the owner")
     keys = _authenticated_zone_keys(zone, now, fetch)
     _verify_rrset(records, rtype, keys, now)
+    if len(record_owner) > signature.labels:
+        _prove_wildcard_expansion(response, record_owner, signature.labels, zone, keys, now)
     return True
+
+
+def _prove_wildcard_expansion(
+    response: bytes, qname: List[bytes], labels: int, zone: List[bytes],
+    keys: Dict[int, bytes], now: int,
+) -> None:
+    """A wildcard-synthesised answer counts only with the proof that the exact name does not
+    exist (RFC 4035 5.3.4, RFC 5155 8.8): an NSEC that covers the queried name, or an NSEC3
+    that covers the *next closer* name -- the closest encloser (the wildcard's parent, the
+    rightmost ``labels`` labels) plus one label. Without it, a wildcard signature replayed for
+    a name that does exist (with its own TLSA or MX) would validate in its place."""
+    _answers, authority = _parse_answer_and_authority(response)
+    in_zone = [record for record in authority
+               if _in_bailiwick(zone, record.name) or record.rtype == TYPE_RRSIG]
+    next_closer = qname[len(qname) - labels - 1:]
+    nsec3_records = [record for record in in_zone if record.rtype == TYPE_NSEC3]
+    if nsec3_records:
+        _verify_each(in_zone, TYPE_NSEC3, keys, now)
+        parsed = [_Nsec3(record) for record in nsec3_records]
+        if parsed[0].iterations > _MAX_NSEC3_ITERATIONS:
+            raise _ChainError("NSEC3 iteration count too high")
+        target = _nsec3_hash(next_closer, parsed[0].salt, parsed[0].iterations)
+        if any(_covers(record.owner_hash, target, record.next_hash) for record in parsed):
+            return
+        raise _ChainError("no NSEC3 covers the next closer name of a wildcard answer")
+    nsec_records = [record for record in in_zone if record.rtype == TYPE_NSEC]
+    if nsec_records:
+        _verify_each(in_zone, TYPE_NSEC, keys, now)
+        if any(_covers_name(owner, qname, next_name)
+               for owner, next_name, _bitmap in map(_parse_nsec, nsec_records)):
+            return
+        raise _ChainError("no NSEC covers the name of a wildcard answer")
+    raise _ChainError("a wildcard answer without the proof that the name does not exist")
 
 
 # --------------------------------------------------------------------------- #
@@ -482,6 +582,10 @@ def _covers(owner: bytes, target: bytes, next_owner: bytes) -> bool:
 def _denies_tlsa(qname: List[bytes], records: List[_Nsec3]) -> bool:
     """Whether the NSEC3 set proves no TLSA exists at ``qname`` (RFC 5155 8)."""
     salt, iterations = records[0].salt, records[0].iterations
+    if iterations > _MAX_NSEC3_ITERATIONS:
+        # RFC 9276 3.2: refuse a high iteration count rather than spend the work, so a zone
+        # signed by an attacker cannot burn validator CPU by inflating the hashing per query.
+        raise _ChainError("NSEC3 iteration count too high")
     owners = {record.owner_hash for record in records}
     query_hash = _nsec3_hash(qname, salt, iterations)
     for record in records:  # NODATA: the name exists but carries no TLSA (nor a CNAME)
@@ -500,11 +604,15 @@ def _denies_tlsa(qname: List[bytes], records: List[_Nsec3]) -> bool:
     next_closer = qname[len(qname) - len(closest_encloser) - 1 :]
     wildcard = [b"*", *closest_encloser]
 
-    def covered(name: List[bytes]) -> bool:
+    def covered(name: List[bytes], opt_out_counts: bool) -> bool:
         target = _nsec3_hash(name, salt, iterations)
-        return any(_covers(r.owner_hash, target, r.next_hash) for r in records)
+        return any(_covers(r.owner_hash, target, r.next_hash) and (opt_out_counts or not r.opt_out)
+                   for r in records)
 
-    return covered(next_closer) and covered(wildcard)
+    # An Opt-Out NSEC3 covering the next closer name proves only that no *signed* name is
+    # there: an unsigned delegation may be (RFC 5155 6 and 8.3, "insecure delegation"), and
+    # its TLSA, if any, is outside DNSSEC. That is not an authenticated absence.
+    return covered(next_closer, opt_out_counts=False) and covered(wildcard, opt_out_counts=True)
 
 
 def _verify_each(
@@ -631,50 +739,94 @@ def _denial_zone_keys(
 # Transport: raw DNS over UDP, asking a resolver not to validate (we do)
 # --------------------------------------------------------------------------- #
 
-_PUBLIC_RESOLVERS = ["1.1.1.1", "8.8.8.8"]
+def _transaction_id() -> bytes:
+    """A fresh, unpredictable 16-bit DNS query ID (RFC 5452 4.4), to resist off-path forgery."""
+    return os.urandom(2)
 
 
 def _build_query(name: str, rtype: int) -> bytes:
-    labels = _canonical_name([part.encode() for part in name.split(".") if part])
-    header = b"\x2b\x2b" + struct.pack(">H", 0x0110) + struct.pack(">HHHH", 1, 0, 0, 1)
+    """The query for ``name``/``rtype``; ``ValueError`` for a name the wire cannot carry."""
+    labels = encode_labels(name.lower())  # the canonical form: lower case, uncompressed
+    header = _transaction_id() + struct.pack(">H", 0x0110) + struct.pack(">HHHH", 1, 0, 0, 1)
     question = labels + struct.pack(">HH", rtype, 1)
     opt = b"\x00" + struct.pack(">HHIH", _TYPE_OPT, 4096, 0x00008000, 0)  # EDNS0, DO bit
     return header + question + opt
 
 
+def _recv_exactly(sock: socket.socket, count: int) -> bytes:
+    data = b""
+    while len(data) < count:
+        chunk = sock.recv(count - len(data))
+        if not chunk:
+            raise OSError("connection closed mid-answer")
+        data += chunk
+    return data
+
+
+def _query_tcp(resolver: str, packet: bytes, timeout: float) -> bytes:
+    """The same query over TCP (RFC 7766, a 2-byte length each way), for an answer that did not
+    fit in UDP; empty when TCP fails too."""
+    try:
+        sock = budget.stream(resolver, 53, timeout, filtered=False)
+    except OSError:
+        return b""
+    try:
+        sock.settimeout(timeout)
+        sock.sendall(struct.pack(">H", len(packet)) + packet)
+        return _recv_exactly(sock, struct.unpack(">H", _recv_exactly(sock, 2))[0])
+    except OSError:
+        return b""
+    finally:
+        sock.close()
+
+
 def _query(name: str, rtype: int, resolvers: List[str], timeout: float) -> Optional[bytes]:
-    packet = _build_query(name, rtype)
+    try:
+        packet = _build_query(name, rtype)
+    except ValueError:
+        return None  # not a name (a label from a hostile answer): nothing to ask
+    question_length = len(packet) - 12 - 11  # the header before it, the EDNS0 OPT RR after it
     for resolver in resolvers:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
-            sock.settimeout(timeout)
-            sock.sendto(packet, (resolver, 53))
-            response = sock.recv(4096)
+            sock = budget.datagram(resolver, 53, filtered=False)
+        except OSError:
+            continue
+        try:
+            wait = budget.clamp(timeout)
+            sock.send(packet)
+            response = receive_answer(sock, packet, question_length, wait)
         except OSError:
             continue
         finally:
             sock.close()
-        # Take the first usable answer: not truncated, and carrying either NOERROR or NXDOMAIN.
-        # NXDOMAIN (rcode 3) is a legitimate authenticated denial of existence -- the NSEC/NSEC3
-        # proof that a name (e.g. a _<port>._tcp TLSA) genuinely does not exist -- which
-        # validate_denial must see; treating it as an error would leave every absence unprovable.
-        # A real resolver error (SERVFAIL, REFUSED, ...) is skipped for the next resolver.
-        if len(response) >= 12 and not response[2] & 0x02 and (response[3] & 0x0F) in (0, 3):
+        # A truncated answer (TC bit) is asked again over TCP: a signed RRset can outgrow the UDP
+        # size a resolver allows (1232 bytes is the usual cap), and a DANE 3 0 0 TLSA -- the whole
+        # certificate -- or a large DNSKEY set always does. Dropping it made a sound chain read as
+        # not validated (DANE-NOT-DNSSEC on a signed zone).
+        if response[2] & 0x02:
+            response = _query_tcp(resolver, packet, timeout)
+        # Take the first usable answer: it must answer the query -- ID, QR and question (RFC 5452
+        # 4.4 -- anything else is a spoofed or stale datagram), it must not be truncated, and it
+        # must carry either NOERROR or NXDOMAIN. NXDOMAIN (rcode 3) is a legitimate authenticated
+        # denial of existence -- the NSEC/NSEC3 proof that a name (e.g. a _<port>._tcp TLSA)
+        # genuinely does not exist -- which validate_denial must see; treating it as an error
+        # would leave every absence unprovable. A real resolver error (SERVFAIL, REFUSED, ...) is
+        # skipped for the next.
+        if (answers_query(response, packet, question_length)
+                and not response[2] & 0x02 and (response[3] & 0x0F) in (0, 3)):
             return response
     return None
 
 
 def live_fetch(
-    timeout: float, system_resolver: Optional[str], include_public: bool = True
+    timeout: float, resolvers: List[str]
 ) -> Callable[[str, int], Optional[bytes]]:
-    """A record fetcher over UDP, trying the system resolver first then, unless
-    ``include_public`` is False, public ones. The resolver is transport only -- every
-    signature is verified here against the root key."""
-    resolvers = [system_resolver] if system_resolver else []
-    if include_public:
-        resolvers = resolvers + _PUBLIC_RESOLVERS
+    """A record fetcher over UDP (TCP for a truncated answer), trying ``resolvers`` in order:
+    the configured ones (``--dns-server``, else the system's). The resolver is transport only
+    -- every signature is verified here against the root key."""
+    servers = list(resolvers)
 
     def fetch(name: str, rtype: int) -> Optional[bytes]:
-        return _query(name, rtype, resolvers, timeout)
+        return _query(name, rtype, servers, timeout)
 
     return fetch

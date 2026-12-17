@@ -3,10 +3,13 @@
   "authority": "Mozilla",
   "kind": "algorithm-strength",
   "edition": "5.7",
-  "reference": "Mozilla Server Side TLS guideline, machine-readable version 5.7 (ssl-config.mozilla.org/guidelines/5.7.json), configurations.intermediate.",
+  "reference": "Mozilla Server Side TLS guideline, machine-readable version 5.7 (ssl-config.mozilla.org/guidelines/5.7.json), configurations.intermediate (tls_versions, ciphersuites, ciphers, tls_curves, ecdh_param_size, dh_param_size, certificate_types, certificate_signatures, certificate_curves, rsa_key_size).",
+  "reference_es": "Guía Server Side TLS de Mozilla, versión legible por máquina 5.7 (ssl-config.mozilla.org/guidelines/5.7.json), configurations.intermediate (versiones de TLS, suites de TLS 1.3 y de TLS 1.2, curvas, tamaños de parámetros ECDH y DH, tipos, firmas y curvas de certificado, tamaño de clave RSA).",
   "url": "https://ssl-config.mozilla.org/guidelines/5.7.json",
   "summary": "The general-purpose profile: TLS 1.2 and 1.3, forward-secret AEAD suites only (GCM and ChaCha20-Poly1305).",
-  "notes": "Corrected to Mozilla 5.7. protocols.allow [tls1_2, tls1_3] is configurations.intermediate.tls_versions. The cipher allowlist is 5.7's exact list: the three TLS 1.3 suites (configurations.intermediate.ciphersuites) plus configurations.intermediate.ciphers.iana -- all ECDHE/DHE GCM and ChaCha20-Poly1305. FLAG: this corrects the previous file, whose summary said 'CBC allowed'; Mozilla 5.7 Intermediate has NO CBC suite (5.x dropped them), so the faithful encoding is an AEAD/forward-secret allowlist. certificate min_rsa_bits 2048 (rsa_key_size 2048), min_ec_bits 256 (certificate_curves prime256v1/secp384r1), disallow_sha1 (certificate_signatures sha256WithRSAEncryption + ecdsa-with-SHA256/384/512, no SHA-1). hsts_min_age 63072000 and ocsp_staple true are set by 5.7 but reported, not enforced.",
+  "summary_es": "El perfil de uso general: TLS 1.2 y 1.3, solo suites AEAD con secreto hacia delante (GCM y ChaCha20-Poly1305).",
+  "notes": "Corrected to Mozilla 5.7. protocols.allow [tls1_2, tls1_3] is configurations.intermediate.tls_versions. The cipher allowlist is 5.7's exact list: the three TLS 1.3 suites (configurations.intermediate.ciphersuites) plus configurations.intermediate.ciphers.iana -- all ECDHE/DHE GCM and ChaCha20-Poly1305. FLAG: this corrects the previous file, whose summary said 'CBC allowed'; Mozilla 5.7 Intermediate has NO CBC suite (5.x dropped them), so the faithful encoding is an AEAD/forward-secret allowlist. certificate min_rsa_bits 2048 (rsa_key_size 2048), min_ec_bits 256 (certificate_curves prime256v1/secp384r1), disallow_sha1 (certificate_signatures sha256WithRSAEncryption + ecdsa-with-SHA256/384/512, no SHA-1). hsts_min_age 63072000 and ocsp_staple true are set by 5.7 but reported, not enforced. groups.min_ec_bits 256 is configurations.intermediate.ecdh_param_size 256 (tls_curves X25519, prime256v1, secp384r1) and groups.min_dh_bits 2048 is dh_param_size 2048 (the ffdhe2048 group, RFC 7919): an ECDHE on P-192/P-224 or a DHE prime below 2048 bits is not this configuration. FLAG: tls_curves is encoded as its minimum size, not as an allowlist -- a list would also fail the post-quantum hybrids 5.7 does not name, and a server offering P-521 beside them is not weaker. certificate.allow_key_types [RSA, EC] is certificate_types [ecdsa, rsa] and certificate.allow_signatures is certificate_signatures verbatim (sha256WithRSAEncryption, ecdsa-with-SHA256/384/512): a leaf signed with RSA-PSS or sha384WithRSAEncryption is not this configuration either.",
+  "notes_es": "Corregido a Mozilla 5.7. protocols.allow [tls1_2, tls1_3] es configurations.intermediate.tls_versions. La lista de suites permitidas es la lista exacta de 5.7: las tres suites de TLS 1.3 (configurations.intermediate.ciphersuites) más configurations.intermediate.ciphers.iana, todas ECDHE/DHE GCM y ChaCha20-Poly1305. Salvedad: corrige el fichero anterior, cuyo resumen decía 'CBC allowed'; 'Intermediate' de Mozilla 5.7 no tiene ninguna suite CBC (la serie 5.x las retiró), así que la codificación fiel es una lista de suites AEAD con secreto hacia delante. Certificado: min_rsa_bits 2048 (rsa_key_size 2048), min_ec_bits 256 (certificate_curves prime256v1/secp384r1) y disallow_sha1 (certificate_signatures sha256WithRSAEncryption y ecdsa-with-SHA256/384/512, sin SHA-1). hsts_min_age 63072000 y ocsp_staple true los fija 5.7, pero se informan, no se exigen. groups.min_ec_bits 256 es configurations.intermediate.ecdh_param_size 256 (tls_curves X25519, prime256v1, secp384r1) y groups.min_dh_bits 2048 es dh_param_size 2048 (el grupo ffdhe2048, RFC 7919): un ECDHE sobre P-192/P-224 o un primo DHE de menos de 2048 bits no es esta configuración. Salvedad: tls_curves se codifica como su tamaño mínimo, no como una lista de permitidos; una lista haría fallar también los híbridos poscuánticos que 5.7 no nombra, y un servidor que ofrezca P-521 junto a ellos no es más débil. certificate.allow_key_types [RSA, EC] es certificate_types [ecdsa, rsa] y certificate.allow_signatures es certificate_signatures tal cual (sha256WithRSAEncryption, ecdsa-with-SHA256/384/512): una hoja firmada con RSA-PSS o con sha384WithRSAEncryption tampoco es esta configuración.",
   "protocols": {
     "allow": [
       "tls1_2",
@@ -29,9 +32,23 @@
       "TLS_DHE_RSA_WITH_CHACHA20_POLY1305_SHA256"
     ]
   },
+  "groups": {
+    "min_ec_bits": 256,
+    "min_dh_bits": 2048
+  },
   "certificate": {
     "min_rsa_bits": 2048,
     "min_ec_bits": 256,
-    "disallow_sha1": true
+    "disallow_sha1": true,
+    "allow_key_types": [
+      "RSA",
+      "EC"
+    ],
+    "allow_signatures": [
+      "sha256WithRSAEncryption",
+      "ecdsa-with-SHA256",
+      "ecdsa-with-SHA384",
+      "ecdsa-with-SHA512"
+    ]
   }
 }

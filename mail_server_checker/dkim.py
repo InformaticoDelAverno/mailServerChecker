@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import base64
 import binascii
-from typing import Dict, List, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import dns
 from .crypto import asn1
@@ -92,16 +92,22 @@ def evaluate(
     domain: str,
     timeout: float = DEFAULT_TIMEOUT,
     selectors: Sequence[str] = COMMON_SELECTORS,
-) -> List[DkimKey]:
-    """Probe common selectors and return the DKIM keys found for ``domain``.
+) -> Tuple[List[DkimKey], Optional[str]]:
+    """Probe common selectors: the DKIM keys found for ``domain``, and the first selector
+    lookup that failed (``selector: error``) -- a lookup without an answer is not a selector
+    without a key.
 
     Discovery is best-effort: a domain may sign with a selector not in the list,
     so an empty result means 'none found here', not a proof that DKIM is unused.
     """
     found: List[DkimKey] = []
+    failed: Optional[str] = None
     for selector in selectors:
         records, error = dns.query_txt(f"{selector}._domainkey.{domain}", timeout)
-        if error is not None or not records:
+        if error is not None:
+            failed = failed or f"{selector}: {error}"
+            continue
+        if not records:
             continue
         found.append(parse(selector, records[0]))
-    return found
+    return found, failed

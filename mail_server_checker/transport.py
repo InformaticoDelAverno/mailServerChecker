@@ -16,10 +16,13 @@ from __future__ import annotations
 import socket
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import imap, pop3, smtp
+from . import budget, imap, inside_tls, managesieve, pop3, smtp
+from .inside_tls import InsideTls
 from .models import KeyExchangeGroup, PostQuantumStatus, TlsFeatures
 from .pki.certificates import retrieve_certificate_chain
 from .starttls import DEFAULT_TIMEOUT, StartTlsResult
+from .tls import accepted
+from .tls.constants import SIGNATURE_SCHEMES
 from .tls.enumerate import EnumerationResult, enumerate_endpoint
 from .tls.features import (
     detect_cipher_preference,
@@ -28,25 +31,32 @@ from .tls.features import (
     detect_extended_master_secret,
     detect_fallback_scsv,
     detect_grease_tolerance,
-    detect_ocsp_stapling,
     detect_secure_renegotiation,
     detect_session_resumption,
     detect_tls_compression,
 )
 from .tls.groups import enumerate_groups
-from .tls.probe import Connect
+from .tls.probe import CLIENT_CERTIFICATE_REQUIRED, Connect
 from .tls.signatures import enumerate_signature_algorithms
 from .tls.sslv2 import Sslv2Result, probe_sslv2
+from .tls.tls12 import (
+    enumerate_tls12_key_exchange,
+    probe_dh_parameters,
+    probe_ocsp_stapling,
+    tls12_sha1_preference,
+    tls12_signature_choice,
+)
 from .tls.tls12 import probe_client_certificate as _probe_client_cert_tls12
-from .tls.tls12 import probe_ocsp_stapling
 from .tls.tls13 import probe_client_certificate as _probe_client_cert_tls13
 from .tls.tls13 import probe_early_data as _probe_early_data
+from .tls.tls13 import retrieve_tls13_certificate
 
 #: The STARTTLS negotiator for each protocol.
 _NEGOTIATORS: Dict[str, Callable[..., StartTlsResult]] = {
     "smtp": smtp.negotiate_starttls,
     "imap": imap.negotiate_starttls,
     "pop3": pop3.negotiate_starttls,
+    "managesieve": managesieve.negotiate_starttls,
 }
 
 
@@ -118,10 +128,61 @@ def enumerate_signatures_service(
     implicit_tls: bool,
     sni: str = "",
     timeout: float = DEFAULT_TIMEOUT,
+    post_quantum: bool = False,
+    group: Optional[int] = None,
 ) -> Tuple[List[str], Optional[str]]:
-    """The TLS 1.3 signature schemes a mail service's certificate key will sign with."""
+    """The TLS 1.3 signature schemes a mail service's certificate key will sign with
+    (``post_quantum``: over an ML-KEM-1024 share, for a server with no other group;
+    ``group``: over that group alone, for a server that takes none of the default ones)."""
     connect = None if implicit_tls else starttls_connector(protocol)
-    return enumerate_signature_algorithms(host, port, sni=sni, timeout=timeout, connect=connect)
+    return enumerate_signature_algorithms(host, port, sni=sni, timeout=timeout, connect=connect,
+                                          post_quantum=post_quantum, group=group)
+
+
+def enumerate_tls12_key_exchange_service(
+    host: str, port: int, protocol: str, implicit_tls: bool, sni: str = "",
+    timeout: float = DEFAULT_TIMEOUT,
+) -> Tuple[List[KeyExchangeGroup], List[str]]:
+    """The ECDHE curves and signature schemes a TLS 1.2 mail service accepts (the schemes over
+    DHE when it has no ECDHE)."""
+    connect = None if implicit_tls else starttls_connector(protocol)
+    return enumerate_tls12_key_exchange(host, port, sni=sni, timeout=timeout, connect=connect)
+
+
+def tls12_signature_choice_service(
+    host: str, port: int, protocol: str, implicit_tls: bool, groups: List[int], sni: str = "",
+    timeout: float = DEFAULT_TIMEOUT,
+) -> Optional[str]:
+    """The scheme a TLS 1.2 mail service signs with for a usual client offer (see
+    :func:`tls12.tls12_signature_choice`)."""
+    connect = None if implicit_tls else starttls_connector(protocol)
+    return tls12_signature_choice(host, port, groups, sni=sni, timeout=timeout, connect=connect)
+
+
+def tls12_sha1_preference_service(
+    host: str, port: int, protocol: str, implicit_tls: bool, groups: List[int],
+    accepted: List[str], sni: str = "", timeout: float = DEFAULT_TIMEOUT,
+) -> Optional[str]:
+    """The SHA-2 scheme a TLS 1.2 mail service passes over for SHA-1, if any (see
+    :func:`tls12.tls12_sha1_preference`)."""
+    connect = None if implicit_tls else starttls_connector(protocol)
+    return tls12_sha1_preference(host, port, groups, accepted, sni=sni, timeout=timeout,
+                                 connect=connect)
+
+
+def dhe_prime_bits(
+    host: str, port: int, protocol: str, implicit_tls: bool, sni: str = "",
+    timeout: float = DEFAULT_TIMEOUT,
+) -> Optional[int]:
+    """The size of the smallest finite-field DH prime a TLS 1.2 mail service uses for DHE --
+    an ordinary handshake, so it is measured on every scan, not only with ``--active``. Asked
+    twice, offering the RFC 7919 groups and not: a server that negotiates them gives the
+    clients that do not offer them its configured prime, and that is the one at risk."""
+    connect = None if implicit_tls else starttls_connector(protocol)
+    sizes = [probe_dh_parameters(host, port, sni=sni, timeout=timeout, connect=connect,
+                                 offer_ffdhe=offer) for offer in (False, True)]
+    measured = [bits for bits in sizes if bits is not None]
+    return min(measured) if measured else None
 
 
 def retrieve_certificate(
@@ -131,15 +192,86 @@ def retrieve_certificate(
     implicit_tls: bool,
     sni: str = "",
     timeout: float = DEFAULT_TIMEOUT,
+    tls13_group: Optional[int] = None,
 ) -> Tuple[List[bytes], Optional[str]]:
     """Fetch the DER certificate chain a mail service presents.
 
     Like :func:`enumerate_service`, ``implicit_tls`` picks the transport: a direct
     TLS 1.2 handshake when true, the same handshake over the ``protocol`` STARTTLS
-    upgrade when false. Returns ``(chain_ders_leaf_first, error)``.
+    upgrade when false. A service that refuses TLS 1.2 (TLS 1.3 only) is asked again with
+    a TLS 1.3 handshake, whose encrypted flight is decrypted for the chain: otherwise its
+    certificate would never be judged and could not lower the grade. Returns
+    ``(chain_ders_leaf_first, error)`` -- the TLS 1.2 error when neither handshake gave one.
+    ``tls13_group`` is a group the TLS 1.3 handshake offers alone when the default ones are
+    refused (see :func:`tls13.retrieve_tls13_certificate`).
     """
     connect = None if implicit_tls else starttls_connector(protocol)
-    return retrieve_certificate_chain(host, port, sni=sni, timeout=timeout, connect=connect)
+    ders, error = retrieve_certificate_chain(host, port, sni=sni, timeout=timeout,
+                                             connect=connect)
+    if ders:
+        return ders, error
+    ders13, _stapled, error13 = retrieve_tls13_certificate(
+        host, port, sni=sni, timeout=timeout, connect=connect, group=tls13_group)
+    if ders13 and error13 is None:
+        return ders13, None
+    if error is not None and "protocol_version" in error and error13 is not None:
+        return ders, error13  # a TLS 1.3-only service: what went wrong is the 1.3 attempt
+    return ders, error
+
+
+#: The TLS 1.3 signature schemes of each family of certificate key: offering only one family
+#: steers a server that holds several certificates (Postfix ``smtpd_tls_eccert_file``, Dovecot
+#: ``ssl_alt_cert``) to the one of that family (RFC 8446 4.4.2.2).
+_TLS13_KEY_FAMILIES = tuple(
+    [code for code, name in SIGNATURE_SCHEMES.items() if name.startswith(prefixes)]
+    for prefixes in (("ecdsa_secp",), ("ed25519", "ed448"), ("rsa_pss_",), ("mldsa",))
+)
+#: The markers of each TLS 1.2 key family: the suite names the key that authenticates it.
+_TLS12_KEY_MARKERS = ("_ECDSA_", "_RSA_", "_DSS_")
+
+
+def _tls12_key_families() -> List[List[int]]:
+    """The TLS 1.2 cipher suites of each family, the accepted ones first."""
+    return [accepted.suites(lambda name, marker=marker: marker in name)  # type: ignore[misc]
+            for marker in _TLS12_KEY_MARKERS]
+
+
+def retrieve_alternate_certificates(
+    host: str, port: int, protocol: str, implicit_tls: bool, served: List[bytes],
+    supports_tls13: bool, supports_tls12: bool, sni: str = "",
+    timeout: float = DEFAULT_TIMEOUT,
+) -> List[List[bytes]]:
+    """The other certificate chains the service serves to clients that ask for another key
+    family, leaf-first, each once and none with the ``served`` leaf.
+
+    A server with an RSA and an ECDSA certificate gives each client the one its offer
+    allows: a client limited to RSA gets the RSA one, however weak, while the default
+    handshake sees the ECDSA one. So each family is asked for alone -- in TLS 1.3 by its
+    signature schemes, in TLS 1.2 by its cipher suites -- and every distinct chain is judged.
+    A family the server has no certificate for is refused (an answer); a failure of the
+    network is recorded by the budget, as for every probe."""
+    connect = None if implicit_tls else starttls_connector(protocol)
+    leaves = {served[0]} if served else set()
+    chains: List[List[bytes]] = []
+
+    def keep(ders: List[bytes]) -> None:
+        if ders and ders[0] not in leaves:
+            leaves.add(ders[0])
+            chains.append(ders)
+
+    if supports_tls13:
+        for schemes in _TLS13_KEY_FAMILIES:
+            ders13, _stapled, error13 = retrieve_tls13_certificate(
+                host, port, sni=sni, timeout=timeout, signature_schemes=schemes,
+                connect=connect)
+            if error13 is None:
+                keep(ders13)
+    if supports_tls12:
+        for suites in _tls12_key_families():
+            ders12, _error = retrieve_certificate_chain(
+                host, port, sni=sni, timeout=timeout, cipher_suites=suites, connect=connect)
+            keep(ders12)
+    return chains
 
 
 def detect_ocsp_staple(
@@ -160,8 +292,26 @@ def detect_ocsp_staple(
     ``(stapled, response)`` -- the DER response is what a caller verifies.
     """
     connect = None if implicit_tls else starttls_connector(protocol)
-    probe = detect_ocsp_stapling if supports_tls13 else probe_ocsp_stapling
-    return probe(host, port, sni=sni, timeout=timeout, connect=connect)
+    if not supports_tls13:
+        return probe_ocsp_stapling(host, port, sni=sni, timeout=timeout, connect=connect)
+    _ders, stapled, error = retrieve_tls13_certificate(host, port, sni, timeout,
+                                                       connect=connect)
+    with budget.phase("revocation"):
+        not_completed(error)
+    if error is not None:
+        return None, None
+    return stapled is not None, stapled
+
+
+def not_completed(error: Optional[str]) -> None:
+    """A TLS 1.3 probe of a service that speaks TLS 1.3 did not complete its handshake: what
+    it measures is not measured (the current phase), with that cause -- never "undetermined"
+    in a scan that reads complete (R8-01). A failure of the network is the budget's, already
+    recorded."""
+    if error == CLIENT_CERTIFICATE_REQUIRED:
+        budget.note_failure(budget.CLIENT_CERTIFICATE)
+    elif error is not None and not error.startswith(("connection failed", "network error")):
+        budget.note_failure(budget.UNSUPPORTED)
 
 
 def detect_client_certificate(
@@ -180,7 +330,8 @@ def detect_client_certificate(
     """
     connect = None if implicit_tls else starttls_connector(protocol)
     probe = _probe_client_cert_tls13 if supports_tls13 else _probe_client_cert_tls12
-    requested, required, _error = probe(host, port, sni=sni, timeout=timeout, connect=connect)
+    requested, required, error = probe(host, port, sni=sni, timeout=timeout, connect=connect)
+    not_completed(error)  # either version: one that did not complete is not measured (R9)
     return requested, required
 
 
@@ -192,13 +343,29 @@ def detect_early_data(
     supports_tls13: bool,
     sni: str = "",
     timeout: float = DEFAULT_TIMEOUT,
+    post_quantum: bool = False,
 ) -> Optional[bool]:
     """Whether the service offers TLS 1.3 0-RTT early data -- a replay surface (RFC 8446 8) --
-    probed over its own transport. ``None`` when the service has no TLS 1.3 to offer it with."""
+    probed over its own transport (``post_quantum``: over ML-KEM-1024, for a server with no
+    other group). ``None`` when the service has no TLS 1.3 to offer it with."""
     if not supports_tls13:
         return None
     connect = None if implicit_tls else starttls_connector(protocol)
-    return _probe_early_data(host, port, sni=sni, timeout=timeout, connect=connect)[0]
+    offered, error = _probe_early_data(host, port, sni=sni, timeout=timeout, connect=connect,
+                                       post_quantum=post_quantum)
+    not_completed(error)
+    return offered
+
+
+def read_inside_tls(
+    host: str, port: int, protocol: str, implicit_tls: bool, sni: str = "",
+    timeout: float = DEFAULT_TIMEOUT,
+) -> Tuple[Optional[InsideTls], Optional[str]]:
+    """What the service announces inside TLS (its SASL mechanisms), over its own transport,
+    and why it could not be read (see :func:`inside_tls.read_inside_tls`)."""
+    connect = None if implicit_tls else starttls_connector(protocol)
+    return inside_tls.read_inside_tls(host, port, protocol, sni=sni, timeout=timeout,
+                                      connect=connect)
 
 
 def detect_sslv2(

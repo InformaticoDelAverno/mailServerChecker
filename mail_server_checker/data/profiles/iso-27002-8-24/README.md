@@ -1,4 +1,4 @@
-# `data/profiles/iso-27002-8-24/` — ISO/IEC 27002:2022 8.24
+# `data/profiles/iso-27002-8-24/` — ISO/IEC 27002 8.24
 
 **ISO/IEC**. ISO names no algorithms or strength levels: control 8.24 is principle-based. This profile therefore checks the server against THIS tool's own policy categories, which are that documented rule set.
 

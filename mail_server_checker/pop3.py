@@ -15,7 +15,14 @@ from __future__ import annotations
 import socket
 from typing import List, Tuple
 
-from .starttls import DEFAULT_TIMEOUT, StartTlsError, StartTlsResult, read_line
+from . import budget
+from .starttls import (
+    DEFAULT_TIMEOUT,
+    StartTlsError,
+    StartTlsResult,
+    read_line,
+    too_many_lines,
+)
 
 
 def _read_multiline(sock: socket.socket, buffer: bytearray) -> List[str]:
@@ -28,6 +35,7 @@ def _read_multiline(sock: socket.socket, buffer: bytearray) -> List[str]:
         if line.startswith(".."):
             line = line[1:]  # RFC 1939 3: a leading '.' is doubled on the wire
         lines.append(line)
+        too_many_lines(len(lines))
 
 
 def _sasl_mechanisms(capa_lines: List[str]) -> Tuple[str, ...]:
@@ -51,8 +59,8 @@ def negotiate_starttls(
     cleartext-only mailbox path.
     """
     try:
-        sock = socket.create_connection((host, port), timeout)
-    except OSError as exc:
+        sock = budget.connect((host, port), timeout)
+    except (OSError, ValueError) as exc:
         return StartTlsResult(sock=None, protocol="pop3", error=f"connection failed: {exc}")
     sock.settimeout(timeout)
     buffer = bytearray()

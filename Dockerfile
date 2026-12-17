@@ -11,15 +11,22 @@
 #   docker run --rm -p 8461:8461 \
 #       -e MAIL_SERVER_CHECKER_WEB_TOKEN=a-secret mailserverchecker-web
 #
-# Detection plugins and your own roots enter by volumes + variables, like the CLI:
+# Detection plugins, your own roots and your own policy enter by volumes +
+# variables, like the CLI (--plugin-dir, --ca-bundle, --config):
 #   -v $PWD/my-plugins:/plugins:ro -e MAIL_SERVER_CHECKER_WEB_PLUGIN_DIR=/plugins
 #   -v $PWD/roots.pem:/roots.pem:ro -e MAIL_SERVER_CHECKER_WEB_CA_BUNDLE=/roots.pem
+#   -v $PWD/policy.json:/policy.json:ro -e MAIL_SERVER_CHECKER_CONFIG=/policy.json
+#   -e MAIL_SERVER_CHECKER_WEB_NO_TRUST=1       (do not evaluate certificate trust)
+#   -e MAIL_SERVER_CHECKER_WEB_ALLOW_ACTIVE=1   (let the form ask for --active:
+#                                                crafted, possibly disruptive probes)
 #
 # The service scans whatever the container can reach: published without a token it
 # is an SSRF machine. Use it on an internal network or behind your TLS proxy. For
 # public exposure, harden the edge:
 #   -e MAIL_SERVER_CHECKER_WEB_TOKEN=...          (require X-Auth-Token on the API)
-#   -e MAIL_SERVER_CHECKER_WEB_BLOCK_PRIVATE=1    (refuse internal targets)
+#   -e MAIL_SERVER_CHECKER_WEB_BLOCK_PRIVATE=1    (refuse every internal host the scan
+#                                                  would contact: targets, MX, SRV,
+#                                                  mta-sts, OCSP/CRL/AIA URLs...)
 # and start the container with no route to your private ranges (egress-controlled
 # --network), which is the only hard guarantee against SSRF.
 
@@ -38,8 +45,9 @@ RUN pip install --no-cache-dir . && adduser -D msc
 USER msc
 
 EXPOSE 8461
-# Liveness over the stdlib only -- the image ships no curl, and needs none.
+# Liveness over the stdlib only -- the image ships no curl, and needs none. /healthz
+# answers "ok" without reading the disk or needing the token.
 HEALTHCHECK --interval=30s --timeout=3s \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8461/')"
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8461/healthz')"
 
 CMD ["python", "-m", "mail_server_checker.web", "--host", "0.0.0.0", "--port", "8461"]

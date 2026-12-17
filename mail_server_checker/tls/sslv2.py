@@ -19,6 +19,7 @@ import socket
 from dataclasses import dataclass
 from typing import List, Optional
 
+from .. import budget
 from .probe import DEFAULT_TIMEOUT, Connect
 
 _SSL2_CLIENT_HELLO = 0x01
@@ -89,6 +90,7 @@ def _server_ciphers(record: bytes) -> List[int]:
     return [int.from_bytes(specs[i : i + 3], "big") for i in range(0, len(specs) - 2, 3)]
 
 
+@budget.probe
 def probe_sslv2(
     host: str, port: int, timeout: float = DEFAULT_TIMEOUT, connect: Optional[Connect] = None
 ) -> Sslv2Result:
@@ -96,9 +98,10 @@ def probe_sslv2(
     server answering with an SSLv2 SERVER-HELLO means it is supported (and DROWN-exposed);
     an export cipher in that SERVER-HELLO makes the attack practical. ``connect`` opens the
     connection (direct, or a STARTTLS upgrade)."""
-    opener: Connect = connect if connect is not None else socket.create_connection
+    opener: Connect = connect if connect is not None else budget.connect
+    budget.resets_may_refuse()  # OpenSSL 1.0.2 resets an SSL 2.0 hello it does not speak
     try:
-        sock = opener((host, port), timeout)
+        sock = budget.open_connection(opener, (host, port), timeout)
     except OSError as exc:
         return Sslv2Result(error=f"connection failed: {exc}")
     try:

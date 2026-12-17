@@ -20,7 +20,14 @@ import socket
 from dataclasses import dataclass, field
 from typing import List, Tuple
 
-from .starttls import DEFAULT_TIMEOUT, StartTlsError, StartTlsResult, read_line
+from . import budget
+from .starttls import (
+    DEFAULT_TIMEOUT,
+    StartTlsError,
+    StartTlsResult,
+    read_line,
+    too_many_lines,
+)
 
 CRLF = b"\r\n"
 
@@ -57,6 +64,7 @@ def _read_reply(sock: socket.socket, buffer: bytearray) -> SmtpReply:
         lines.append(text[4:])
         if separator != "-":  # a space, or a bare three-digit line, ends the reply
             break
+        too_many_lines(len(lines))
     return SmtpReply(code=code, lines=lines)
 
 
@@ -71,12 +79,17 @@ def _capability_keywords(reply: SmtpReply) -> Tuple[str, ...]:
 
 
 def _auth_mechanisms(reply: SmtpReply) -> Tuple[str, ...]:
-    """The SASL mechanisms from the EHLO ``AUTH`` line (``250-AUTH PLAIN LOGIN ...``)."""
+    """The SASL mechanisms from the EHLO ``AUTH`` line (``250-AUTH PLAIN LOGIN ...``) and the
+    pre-RFC 4954 ``AUTH=`` one (``250-AUTH=LOGIN PLAIN``), which old clients read and some
+    servers still send alone."""
+    mechanisms: List[str] = []
     for line in reply.lines[1:]:
-        parts = line.split()
-        if parts and parts[0].upper() == "AUTH":
-            return tuple(mechanism.upper() for mechanism in parts[1:])
-    return ()
+        parts = [part.upper() for part in line.split()]
+        if parts and parts[0] == "AUTH":
+            mechanisms.extend(parts[1:])
+        elif parts and parts[0].startswith("AUTH="):
+            mechanisms.extend(word for word in [parts[0][5:], *parts[1:]] if word)
+    return tuple(dict.fromkeys(mechanisms))
 
 
 def negotiate_starttls(
@@ -94,8 +107,8 @@ def negotiate_starttls(
     mail path.
     """
     try:
-        sock = socket.create_connection((host, port), timeout)
-    except OSError as exc:
+        sock = budget.connect((host, port), timeout)
+    except (OSError, ValueError) as exc:
         return StartTlsResult(sock=None, protocol="smtp", error=f"connection failed: {exc}")
     sock.settimeout(timeout)
     buffer = bytearray()

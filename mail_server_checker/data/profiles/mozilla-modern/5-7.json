@@ -3,10 +3,13 @@
   "authority": "Mozilla",
   "kind": "algorithm-strength",
   "edition": "5.7",
-  "reference": "Mozilla Server Side TLS guideline, machine-readable version 5.7 (ssl-config.mozilla.org/guidelines/5.7.json), configurations.modern.",
+  "reference": "Mozilla Server Side TLS guideline, machine-readable version 5.7 (ssl-config.mozilla.org/guidelines/5.7.json), configurations.modern (tls_versions, ciphersuites, tls_curves, ecdh_param_size, dh_param_size, certificate_types, certificate_signatures, certificate_curves).",
+  "reference_es": "Guía Server Side TLS de Mozilla, versión legible por máquina 5.7 (ssl-config.mozilla.org/guidelines/5.7.json), configurations.modern (versiones de TLS, suites de TLS 1.3, curvas, tamaños de parámetros ECDH y DH, tipos, firmas y curvas de certificado).",
   "url": "https://ssl-config.mozilla.org/guidelines/5.7.json",
   "summary": "The strongest interoperable profile: TLS 1.3 only, the three TLS 1.3 AEAD suites, ECDSA P-256/P-384 certificates.",
-  "notes": "Corrected to Mozilla 5.7, which redefined Modern as TLS 1.3 ONLY: configurations.modern.tls_versions is [\"TLSv1.3\"] and configurations.modern.ciphersuites is exactly [\"TLS_AES_128_GCM_SHA256\", \"TLS_AES_256_GCM_SHA384\", \"TLS_CHACHA20_POLY1305_SHA256\"] (ciphers.openssl/iana are empty). This replaces the previous file, which allowed TLS 1.2 and RSA -- the pre-5.0 meaning of Modern -- and could not be traced to 5.7. certificate.min_ec_bits 256 comes from configurations.modern.certificate_curves [\"prime256v1\", \"secp384r1\"] and ecdh_param_size 256; disallow_sha1 from certificate_signatures being only ecdsa-with-SHA256/384/512. FLAG: Modern 5.7 is ECDSA-only (certificate_types [\"ecdsa\"], rsa_key_size null); this schema cannot express 'RSA certificate forbidden', so no min_rsa_bits is asserted -- an RSA leaf is judged only by the TLS 1.3 protocol/suite rules. HSTS (hsts_min_age 63072000) and OCSP stapling (ocsp_staple true) are set by 5.7 but are server-config recommendations reported elsewhere, not enforced by this transport-crypto profile.",
+  "summary_es": "El perfil interoperable más estricto: solo TLS 1.3, las tres suites AEAD de TLS 1.3, certificados ECDSA P-256/P-384.",
+  "notes": "Corrected to Mozilla 5.7, which redefined Modern as TLS 1.3 ONLY: configurations.modern.tls_versions is [\"TLSv1.3\"] and configurations.modern.ciphersuites is exactly [\"TLS_AES_128_GCM_SHA256\", \"TLS_AES_256_GCM_SHA384\", \"TLS_CHACHA20_POLY1305_SHA256\"] (ciphers.openssl/iana are empty). This replaces the previous file, which allowed TLS 1.2 and RSA -- the pre-5.0 meaning of Modern -- and could not be traced to 5.7. certificate.min_ec_bits 256 comes from configurations.modern.certificate_curves [\"prime256v1\", \"secp384r1\"] and ecdh_param_size 256; disallow_sha1 from certificate_signatures being only ecdsa-with-SHA256/384/512. certificate.allow_key_types [EC] is certificate_types [\"ecdsa\"] (rsa_key_size null): an RSA leaf is not this configuration; certificate.allow_signatures is certificate_signatures verbatim (ecdsa-with-SHA256/384/512). HSTS (hsts_min_age 63072000) and OCSP stapling (ocsp_staple true) are set by 5.7 but are server-config recommendations reported elsewhere, not enforced by this transport-crypto profile. groups.min_ec_bits 256 is configurations.modern.ecdh_param_size 256 (tls_curves X25519, prime256v1, secp384r1), and the finite-field groups are disallowed because dh_param_size is null and tls_curves names none: TLS 1.3 could negotiate ffdhe*, which this configuration does not. FLAG: tls_curves is encoded as its minimum size, not as an allowlist, for the post-quantum hybrids 5.7 does not name.",
+  "notes_es": "Corregido a Mozilla 5.7, que redefinió 'Modern' como solo TLS 1.3: configurations.modern.tls_versions es [\"TLSv1.3\"] y configurations.modern.ciphersuites es exactamente [\"TLS_AES_128_GCM_SHA256\", \"TLS_AES_256_GCM_SHA384\", \"TLS_CHACHA20_POLY1305_SHA256\"] (ciphers.openssl y ciphers.iana están vacías). Sustituye al fichero anterior, que permitía TLS 1.2 y RSA (el sentido de 'Modern' anterior a 5.0) y no se podía rastrear hasta 5.7. certificate.min_ec_bits 256 sale de configurations.modern.certificate_curves [\"prime256v1\", \"secp384r1\"] y de ecdh_param_size 256; disallow_sha1, de que certificate_signatures sea solo ecdsa-with-SHA256/384/512. certificate.allow_key_types [EC] es certificate_types [\"ecdsa\"] (rsa_key_size null): una hoja RSA no es esta configuración; certificate.allow_signatures es certificate_signatures tal cual (ecdsa-with-SHA256/384/512). HSTS (hsts_min_age 63072000) y el grapado OCSP (ocsp_staple true) los fija 5.7, pero son recomendaciones de configuración del servidor de las que se informa en otro sitio, no las exige este perfil de criptografía de transporte. groups.min_ec_bits 256 es configurations.modern.ecdh_param_size 256 (tls_curves X25519, prime256v1, secp384r1), y los grupos de campo finito se prohíben porque dh_param_size es null y tls_curves no nombra ninguno: TLS 1.3 podría negociar ffdhe*, que esta configuración no incluye. Salvedad: tls_curves se codifica como su tamaño mínimo, no como una lista de permitidos, por los híbridos poscuánticos que 5.7 no nombra.",
   "protocols": {
     "allow": [
       "tls1_3"
@@ -19,8 +22,26 @@
       "TLS_CHACHA20_POLY1305_SHA256"
     ]
   },
+  "groups": {
+    "disallow": [
+      "ffdhe2048",
+      "ffdhe3072",
+      "ffdhe4096",
+      "ffdhe6144",
+      "ffdhe8192"
+    ],
+    "min_ec_bits": 256
+  },
   "certificate": {
     "min_ec_bits": 256,
-    "disallow_sha1": true
+    "disallow_sha1": true,
+    "allow_key_types": [
+      "EC"
+    ],
+    "allow_signatures": [
+      "ecdsa-with-SHA256",
+      "ecdsa-with-SHA384",
+      "ecdsa-with-SHA512"
+    ]
   }
 }

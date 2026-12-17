@@ -10,9 +10,8 @@ cosa que un servicio de correo ofrece en su TLS**: la versión de TLS, la suite 
 cifrado, el grupo de intercambio de claves, el esquema de firma y el certificado.
 Vive casi entera en
 [`mail_server_checker/data/algorithms.json`](../../mail_server_checker/data/algorithms.json),
-gemela byte a byte de la de los repos hermanos —una suite es una suite—, y es lo
-que más se edita y lo que envejece más rápido. Cambiar el criterio es editar ese
-fichero, no sacar una versión nueva.
+y es lo que más se edita y lo que envejece más rápido. Cambiar el criterio es
+editar ese fichero, no sacar una versión nueva.
 
 ---
 
@@ -106,10 +105,25 @@ Las firmas son iguales (`ed25519` recomendada, `rsa_pkcs1_sha256` aceptable,
 `rsa_pkcs1_sha1` insegura). Los identificadores son los códigos estandarizados que
 la herramienta observa en el cable —los mismos de
 [`tls/constants.py`](../../mail_server_checker/tls/constants.py)—, no nombres
-inventados. Un nombre que la lista no menciona cae en `unknown`, que no penaliza:
-por eso los híbridos post-cuánticos (`X25519MLKEM768`, `SecP256r1MLKEM768`) están
-en la lista de grupos como `recommended`, para que ofrecerlos cuente a favor y no
-como algo desconocido.
+inventados. Un nombre que la lista no menciona cae en `unknown`, que **pesa como
+débil** y da el hallazgo `<clase>-unknown`: lo no clasificado nunca se da por bueno.
+Por eso los híbridos post-cuánticos (`X25519MLKEM768`, `SecP256r1MLKEM768`,
+`SecP384r1MLKEM1024`) y el ML-KEM puro de FIPS 203 (`MLKEM768`, `MLKEM1024`) están en la
+lista de grupos como `recommended`, para que ofrecerlos cuente a favor; `MLKEM512`, la
+categoría 1 de FIPS 203 sin mitad clásica, es `acceptable`. Las firmas ML-DSA de FIPS 204
+(`mldsa44`, `mldsa65`, `mldsa87`, la que exige CNSA 2.0) son `recommended`, y un certificado
+con clave ML-DSA se reconoce por su OID (RFC 9881), aunque la herramienta no verifique esa
+firma: la confianza de su cadena queda «no verificable», no «válida».
+
+Los grupos se miden en TLS 1.3 y, siempre que el servicio ofrece TLS 1.2, por la curva y la
+firma de su ServerKeyExchange (un handshake por curva y otro por firma). En TLS 1.2 se ofrecen
+también las curvas Brainpool del RFC 7027 (`brainpoolP256r1`, `brainpoolP384r1`,
+`brainpoolP512r1`, aceptables: sólidas, pero solo de TLS 1.2), y un servidor sin curvas da sus
+firmas por DHE. Las firmas DSA (`dsa_sha1` … `dsa_sha512`, solo de TLS 1.2) son inseguras:
+FIPS 186-5 ya no aprueba DSA para firmar. El primo de una suite
+DHE, que el servidor elige y no tiene nombre, sale como `DHE-<bits>` y se juzga por su
+tamaño, como los grupos del RFC 7919: 1024 bits o menos, inseguro (Logjam); menos de 2048,
+débil (NIST SP 800-131A Rev. 2 no lo admite); 2048, aceptable; 3072 o más, recomendado.
 
 ---
 
@@ -254,6 +268,21 @@ cómo se combinan con la media, están en
 mail-server-checker --config mi-politica.json --show-policy
 mail-server-checker --config mi-politica.json mx.ejemplo.test -p 25
 ```
+
+5. **Si editas la política incluida, mira qué veredictos mueve.** Un cambio de
+   una sola categoría voltea decenas de veredictos, y la suite no se entera por
+   sí sola: la puerta del **corpus de política** existe justamente para eso.
+   Reanaliza (`--reanalyse`, sin red) un puñado de informes guardados y compara
+   nota, veredicto y hallazgos con lo registrado, nombrando **qué se movió y en
+   qué caso**:
+
+```bash
+python3 tools/policy_corpus.py            # comprueba
+python3 tools/policy_corpus.py --update   # re-marca, si el cambio es el que querías
+```
+
+   El detalle está en [desarrollo](desarrollo.md) y en el README del corpus
+   (`tests/policy-corpus/README.md`, en el repositorio).
 
 ---
 

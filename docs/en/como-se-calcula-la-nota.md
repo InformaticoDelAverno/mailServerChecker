@@ -49,6 +49,10 @@ service's base score is the **weighted average** of the five classes, with the
 **weights** the policy gives each one (protocol and cipher weigh more than, say,
 the signature).
 
+A class with nothing classified in it (all informational or unknown, or nothing
+enumerated) does not score and leaves the average. The average is rounded to a whole
+number.
+
 That average, from 0 to 100, is turned into a **letter** by a banded scale (A+ for
 the highest, down to F).
 
@@ -57,30 +61,55 @@ the highest, down to F).
 A good average must not hide a serious weakness. So certain conditions **cap** the
 grade from above, however high the average was:
 
-- any **insecure** item offered;
-- **SSLv2** or **SSLv3** supported;
-- offering **no** TLS 1.2 or higher;
-- supporting TLS 1.0 / 1.1 (retired);
-- an **invalid certificate** (expired, or whose name does not match the host) or a
-  **self-signed** one.
+- any **insecure** item offered (at most F);
+- **SSLv2** or **SSLv3** supported (F);
+- offering **no** TLS 1.2 or higher (F);
+- supporting TLS 1.0 / 1.1, retired (C);
+- an **invalid certificate**: expired, revoked, whose name does not match the host or
+  whose chain does not reach a trusted root (F);
+- a **self-signed** certificate (C).
 
-Each cap sets a ceiling (for example "at most F"); the most severe one wins.
+Each cap sets a ceiling; every cap that holds applies and the most severe one wins. A cap
+only lowers the grade, never raises it. The exact conditions, with computed examples, are
+in [scoring and grades](politica-puntuacion.md).
 
 ## The verdict and the strength
 
 - The **verdict** (secure / acceptable / weak / insecure) comes from the **worst
-  category** across all the classes: it is "the worst thing on the table".
+  category** across all the classes: it is "the worst thing on the table". Also, an F
+  is always **insecure** (an invalid certificate, for instance, caps to F though its
+  class is only weak). A service that does not answer has no grade: its verdict is
+  "error".
 - The **strength in bits** is NIST's *effective security strength* (SP 800-57):
   each class is translated to its equivalent bits — the cipher by its key size, the
-  group and signature by theirs, the certificate by its key — and the **minimum** is
-  taken, the weakest link. It is a second lens, independent of the letter.
+  group and signature by theirs, the certificate by the key and the signature hash of
+  every leaf and intermediate, of the graded chain **and** of the chains the service
+  serves to clients of another key family (the root does not count, as in the grade) —
+  and the **minimum** is taken, the weakest link. A certificate that could not be read is
+  worth 0 bits. It is a second lens, independent of the letter.
 
 ## The certificate
 
-The leaf certificate is checked for four things that lower its category: an **RSA
-key below 2048 bits** (weak), a **name that does not match** the host (weak), being
-**self-signed** (weak) and being **expired** (insecure). The first three are also
-grade caps (see above).
+The leaf certificate is checked for, among others, four things that lower its
+category: an **RSA key below 2048 bits** (insecure), a **name that does not match** the
+host (weak), being **self-signed** (weak) and being **expired** (insecure). A SHA-1, MD5, MD4
+or MD2 signature, an EC key under 224 bits, a DSA key, a ROCA key, a revoked certificate (the leaf or an intermediate) or an
+intermediate with one of those defects make it insecure; an EKU without `serverAuth`, a
+*Key Usage* that forbids the handshake it serves, a leaf that is a CA, a chain with no trusted root and a key or signature the tool does not
+recognise make it weak (the full list is in [scoring and grades](politica-puntuacion.md)).
+Besides lowering the category, the mismatched name, the expiry, the revocation, the EKU
+without `serverAuth`, that *Key Usage* and the untrusted chain (a self-signed leaf the store does not hold
+included) are the "invalid certificate" cap (F), and self-signed has its own (C); anything
+insecure caps at F by itself. On port 25, a DNSSEC-validated DANE TLSA record that matches
+replaces what DANE authenticates (see the manual).
+
+In TLS 1.2 the signature the server chooses for a current client's offer scores; a PKCS#1
+v1.5 or a SHA-1 it only uses when the client offers nothing better does not. Such a SHA-1 is the finding `signature-sha1-on-request` (low, no cap); if it chooses it for a usual
+offer, it is insecure (detail in [scoring and grades](politica-puntuacion.md)).
+
+If the service holds a certificate per key family (RSA and ECDSA), all are fetched and the
+**worst** is judged, because it is the one the clients that can only use it get (detail in
+[scoring and grades](politica-puntuacion.md)).
 
 ## What does NOT enter this grade: the domain
 

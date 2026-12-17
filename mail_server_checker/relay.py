@@ -20,9 +20,9 @@ Both speak SMTP commands to the server, so they are active checks that run only 
 from __future__ import annotations
 
 import contextlib
-import socket
 from dataclasses import dataclass
 
+from . import budget
 from .smtp import CRLF, DEFAULT_EHLO_NAME, _read_reply
 from .starttls import DEFAULT_TIMEOUT, StartTlsError
 
@@ -46,8 +46,8 @@ def check_open_relay(
 ) -> OpenRelayResult:
     """Whether the SMTP server at ``host:port`` accepts an external-to-external relay."""
     try:
-        sock = socket.create_connection((host, port), timeout)
-    except OSError:
+        sock = budget.connect((host, port), timeout)
+    except (OSError, ValueError):
         return OpenRelayResult(detail="connection failed")
     sock.settimeout(timeout)
     buffer = bytearray()
@@ -101,8 +101,8 @@ def check_user_enumeration(
     message. Both are read on the plaintext connection, before any STARTTLS upgrade.
     """
     try:
-        sock = socket.create_connection((host, port), timeout)
-    except OSError:
+        sock = budget.connect((host, port), timeout)
+    except (OSError, ValueError):
         return UserEnumerationResult(detail="connection failed")
     sock.settimeout(timeout)
     buffer = bytearray()

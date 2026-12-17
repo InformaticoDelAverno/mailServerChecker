@@ -1,4 +1,4 @@
-# `data/profiles/anssi/` — ANSSI (règles cryptographiques)
+# `data/profiles/anssi/` — ANSSI-PG-083
 
 **ANSSI (France)**. The French baseline, encoded by MECHANISM. ANSSI publishes numbered rules on primitives and key sizes, not a TLS cipher-suite list, so this profile encodes the rules rather than inventing a suite list.
 

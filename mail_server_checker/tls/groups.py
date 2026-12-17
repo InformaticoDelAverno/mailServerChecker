@@ -66,7 +66,8 @@ def enumerate_groups(
     connect: Optional[Connect] = None,
 ) -> Tuple[List[KeyExchangeGroup], PostQuantumStatus, Optional[str]]:
     """Return ``(groups_in_server_preference, post_quantum_status, error)``."""
-    remaining: Dict[int, NamedGroup] = {group.code: group for group in NAMED_GROUPS}
+    remaining: Dict[int, NamedGroup] = {
+        group.code: group for group in NAMED_GROUPS if group.tls13}
     chosen: List[KeyExchangeGroup] = []
     post_quantum = 0
     error: Optional[str] = None

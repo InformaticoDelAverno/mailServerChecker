@@ -24,8 +24,8 @@ directorio de trabajo, y uno que otros puedan escribir se rechaza.
 
 | Fichero | Qué contiene |
 |---|---|
-| `__init__.py` | El contrato: `ServerView` (las observaciones de un servicio + la política del dominio, sin la nota), `FleetView`/`ScannedServer`/`ForTarget` (para el tipo `fleet`), `Detected`/`Undetermined`, el tipo `Plugin` y el cargador seguro (`load_plugins`, que rechaza directorios escribibles por otros). El directorio extra se da con `--plugin-dir` o la variable `MAIL_SERVER_CHECKER_PLUGIN_DIR`. |
-| `runner.py` | Ejecuta los plugins tras calcular la nota y pliega sus resultados en hallazgos (`check`) y vulnerabilidades (`vulnerability`) de cada servicio; `run_fleet` corre los `fleet` una vez sobre todo el escaneo. |
+| `__init__.py` | El contrato: `ServerView` (las observaciones de un servicio + la política del dominio, sin la nota), `FleetView`/`ScannedServer`/`ForTarget` (para el tipo `fleet`), `Detected`/`Undetermined`, el tipo `Plugin` y el cargador seguro (`load_plugins`, que rechaza plugins de otro usuario o escribibles por otros, también por un directorio padre). El directorio extra se da con `--plugin-dir` o la variable `MAIL_SERVER_CHECKER_PLUGIN_DIR`. |
+| `runner.py` | Ejecuta los plugins tras calcular la nota y pliega sus resultados en hallazgos (`check`) y vulnerabilidades (`vulnerability`) de cada servicio; `run_fleet` corre los `fleet` una vez sobre todo el escaneo. Traduce por **superposición**: si el catálogo trae `plg.<id>.name`/`.description`/`.remediation` para un plugin, gana el idioma del lector; si no —un plugin de terceros—, se conserva el literal del módulo. Lo mismo con las frases inglesas de sus evidencias. |
 
 ## Subdirectorios
 

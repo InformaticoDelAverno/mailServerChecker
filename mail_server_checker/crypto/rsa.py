@@ -13,10 +13,27 @@ from typing import Dict
 
 #: The DigestInfo DER header that precedes the raw hash in a PKCS#1 v1.5 block.
 _DIGEST_INFO: Dict[str, bytes] = {
+    "sha1": bytes.fromhex("3021300906052b0e03021a05000414"),
+    "sha224": bytes.fromhex("302d300d06096086480165030402040500041c"),
     "sha256": bytes.fromhex("3031300d060960864801650304020105000420"),
     "sha384": bytes.fromhex("3041300d060960864801650304020205000430"),
     "sha512": bytes.fromhex("3051300d060960864801650304020305000440"),
 }
+
+
+#: The largest RSA key this tool does arithmetic with. Public CAs issue up to 8192 bits and
+#: RFC 8017 sets no ceiling, but a hostile peer can send a modulus of megabits, or an exponent
+#: as long, and one modular exponentiation then takes minutes. Past the cap the signature is
+#: simply not verified (it reads as not verifying), never computed.
+MAX_MODULUS_BITS = 16384
+#: The largest public exponent (FIPS 186-5 B.3.1: below 2**256; 65537 in practice).
+MAX_EXPONENT_BITS = 256
+
+
+def acceptable_key(modulus: int, exponent: int) -> bool:
+    """Whether an RSA public key is within what this tool computes with (see the caps)."""
+    return (0 < modulus.bit_length() <= MAX_MODULUS_BITS
+            and exponent > 1 and exponent % 2 == 1 and exponent.bit_length() <= MAX_EXPONENT_BITS)
 
 
 def verify_pkcs1(
@@ -27,7 +44,7 @@ def verify_pkcs1(
     if prefix is None:
         return False
     key_length = (modulus.bit_length() + 7) // 8
-    if len(signature) != key_length or modulus <= 0:
+    if len(signature) != key_length or not acceptable_key(modulus, exponent):
         return False
     opened = pow(int.from_bytes(signature, "big"), exponent, modulus).to_bytes(key_length, "big")
     digest = hashlib.new(hash_name, message).digest()
@@ -60,7 +77,7 @@ def verify_pss(
 ) -> bool:
     """Verify an RSASSA-PSS signature over ``message`` (RFC 8017 8.1.2, 9.1.2)."""
     key_length = (modulus.bit_length() + 7) // 8
-    if len(signature) != key_length or modulus <= 0:
+    if len(signature) != key_length or not acceptable_key(modulus, exponent):
         return False
     encoded_bits = modulus.bit_length() - 1  # emBits: one less than the modulus
     encoded_length = (encoded_bits + 7) // 8
